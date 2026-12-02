@@ -1,7 +1,7 @@
 // Builds inflight's square app icon from the gaia-icons Airplane02 glyph: an SVG favicon plus the raster sizes
-// Safari and install surfaces ask for. Run `pnpm icon` after changing the tile.
+// Safari and install surfaces ask for. Run `pnpm icon` after changing the tile (rsvg-convert draws the PNGs).
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createElement } from "react";
@@ -106,7 +106,11 @@ function render(svg: string, size: number): Buffer {
   const dir = mkdtempSync(join(tmpdir(), "inflight-icon-"));
   const source = join(dir, "icon.svg");
   writeFileSync(source, svg);
-  return execFileSync("rsvg-convert", ["-w", String(size), "-h", String(size), source]);
+  try {
+    return execFileSync("rsvg-convert", ["-w", String(size), "-h", String(size), source]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 console.log("icon: public/favicon.svg, public/icon-512.png, public/apple-touch-icon.png, public/favicon-32.png");
