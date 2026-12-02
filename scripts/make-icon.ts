@@ -98,8 +98,7 @@ const favicon = tile({ inset: 20, radius: 108, shadow: true, rim: true });
 const appIcon = tile({ inset: 0, radius: 0, shadow: false, rim: false });
 
 writeFileSync(new URL("../public/favicon.svg", import.meta.url), favicon);
-writeFileSync(new URL("../public/app-icon.svg", import.meta.url), appIcon);
-writeFileSync(new URL("../public/icon-512.png", import.meta.url), render(appIcon, 512));
+writeFileSync(new URL("../public/icon-512.png", import.meta.url), render(favicon, 512));
 writeFileSync(new URL("../public/apple-touch-icon.png", import.meta.url), render(appIcon, 180));
 writeFileSync(new URL("../public/favicon-32.png", import.meta.url), render(favicon, 32));
 
@@ -110,4 +109,4 @@ function render(svg: string, size: number): Buffer {
   return execFileSync("rsvg-convert", ["-w", String(size), "-h", String(size), source]);
 }
 
-console.log("icon: public/favicon.svg, public/app-icon.svg, public/icon-512.png, public/apple-touch-icon.png, public/favicon-32.png");
+console.log("icon: public/favicon.svg, public/icon-512.png, public/apple-touch-icon.png, public/favicon-32.png");
