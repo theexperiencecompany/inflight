@@ -11,7 +11,8 @@
     "collect": "node collector/snapshot.ts",
     "push": "node collector/push.ts",
     "tunnel": "node collector/tunnel.ts",
-    "demo": "node scripts/make-demo.ts"
+    "demo": "node scripts/make-demo.ts",
+    "icon": "node scripts/make-icon.ts"
   },
   "dependencies": {
     "@heroui/react": "3.2.8",
