@@ -4,8 +4,9 @@ import { type EstimateLog, track } from "./accuracy.ts";
 import type { Lane, LocalBranch, Marker, NeedsYou, Outcome, Pr, Registry, Session, Snapshot, Span, StageMedians, WorkflowJob } from "../src/model.ts";
 import type { GhJob, GhRun, GqlPr } from "./github.ts";
 import type { LocalEvent } from "./sessions.ts";
+import { REPO } from "./repo.ts";
 
-export const REPO = "theexperiencecompany/gaia";
+export { REPO };
 const QUEUE_BRANCH = /^gh-readonly-queue\/master\/pr-(\d+)-([0-9a-f]{40})$/;
 const DEPLOY_JOB = /trigger-deploy \/ deploy$|^deploy-web/;
 

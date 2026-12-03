@@ -11,7 +11,8 @@ const HOURS = Number(process.argv[2] ?? 30);
 const OUT = join(dirname(fileURLToPath(import.meta.url)), "../public/snapshot.json");
 
 const sinceMs = Date.now() - HOURS * 3600_000;
-const [gh, local] = await Promise.all([collectGithub(sinceMs, emptyCache(), silentProgress()), collectLocal(sinceMs, null)]);
+const gh = await collectGithub(sinceMs, emptyCache(), silentProgress());
+const local = await collectLocal(sinceMs, null, gh.gql.map((p) => p.headRefName));
 const snapshot = assemble(gh, local, null, null);
 mkdirSync(dirname(OUT), { recursive: true });
 writeFileSync(OUT, JSON.stringify(snapshot, null, 2));

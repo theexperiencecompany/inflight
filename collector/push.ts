@@ -7,13 +7,16 @@ const INTERVAL_MS = Number(process.env.INFLIGHT_PUSH_MS ?? LOCAL_PUSH_MS);
 const WINDOW_HOURS = 30;
 
 let branches: string[] | null = null;
+let prBranches: string[] | null = null;
 for (;;) {
   const started = Date.now();
   try {
-    const data = await collectLocal(Date.now() - WINDOW_HOURS * 3600_000, branches);
+    const data = await collectLocal(Date.now() - WINDOW_HOURS * 3600_000, branches, prBranches);
     const res = await fetch(`${SERVER}/api/local`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data) });
     if (!res.ok) throw new Error(`server answered ${res.status}: ${await res.text()}`);
-    branches = ((await res.json()) as { branches: string[] | null }).branches;
+    const next = (await res.json()) as { branches: string[] | null; prBranches?: string[] | null };
+    branches = next.branches;
+    prBranches = next.prBranches ?? next.branches ?? null;
   } catch (e) {
     console.error(`[inflight push] ${new Date().toISOString()} ${String(e)}`);
   }

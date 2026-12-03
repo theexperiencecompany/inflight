@@ -8,9 +8,10 @@ import { collectSessions } from "./sessions.ts";
 /** The checkout whose worktrees the agents work in; every agent worktree of the repo hangs off it. */
 export const REPO_ROOT = process.env.INFLIGHT_REPO_ROOT ?? join(homedir(), "Projects/gaia");
 
-/** Sessions and worktree state from this Mac. `branches` limits the git work to branches that have an open PR. */
-export async function collectLocal(sinceMs: number, branches: string[] | null): Promise<LocalData> {
-  const [sessions, worktrees, running] = await Promise.all([collectSessions(sinceMs), worktreesByBranch(REPO_ROOT), agentCommands()]);
+/** Sessions and worktree state from this Mac. `branches` limits git to open PRs; `prBranches` keeps sessions for every recent PR. */
+export async function collectLocal(sinceMs: number, branches: string[] | null, prBranches: string[] | null = null): Promise<LocalData> {
+  const known = prBranches?.length ? new Set(prBranches) : null;
+  const [sessions, worktrees, running] = await Promise.all([collectSessions(sinceMs, known), worktreesByBranch(REPO_ROOT), agentCommands()]);
   const open = branches ? new Set(branches) : null;
   const wanted = [...worktrees.keys()].filter((b) => !open || open.has(b));
   const states = await pool(wanted, 4, (b) => localBranch(worktrees.get(b)!, b, running));

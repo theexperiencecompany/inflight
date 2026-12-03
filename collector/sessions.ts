@@ -5,6 +5,7 @@ import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import type { MarkerKind, Session, Tool } from "../src/model.ts";
+import { REPO } from "./repo.ts";
 
 const HOME = homedir();
 const CLAUDE_PROJECTS = join(HOME, ".claude/projects");
@@ -130,6 +131,8 @@ interface TranscriptRead {
   times: number[];
   timesByBranch: Map<string, number[]>;
   branches: Set<string>;
+  /** PRs this session opened, from `gh pr create`; survives a branch rename. */
+  prs: Set<number>;
   lastBranch: string | null;
   events: LocalEvent[];
   lastWords: { text: string; at: string } | null;
@@ -139,13 +142,34 @@ interface TranscriptRead {
 
 /** Branches a command creates or pushes: agents open side worktrees and push branches they never check out here. */
 const BRANCH_IN_COMMAND = [
-  /git\s+(?:worktree\s+add|checkout|switch)\b[^\n;&|]*?\s-[bBcC]\s+([^\s;&|'"]+)/g,
+  /git\s+(?:-C\s+\S+\s+)?(?:worktree\s+add|checkout|switch)\b[^\n;&|]*?\s(?:-[bBcC]|--create)\s+([^\s;&|'"]+)/g,
+  /\bwt\s+switch\b[^\n;&|]*?(?:--create|-c)\s+([^\s;&|'"]+)/g,
   /gh\s+pr\s+create\b[^\n;&|]*?--head[= ]([^\s;&|'"]+)/g,
-  /git\s+push\s+(?:-u\s+|--set-upstream\s+|-f\s+|--force-with-lease\s+)*origin\s+(?:HEAD:)?([^\s;&|'"]+)/g,
+  /git\s+(?:-C\s+\S+\s+)?push\s+(?:-u\s+|--set-upstream\s+|-f\s+|--force-with-lease\s+)*origin\s+(?:HEAD:)?([^\s;&|'"]+)/g,
 ];
 
+const NOT_A_BRANCH = new Set(["HEAD", "master", "main"]);
+const GH_PR_CREATE = /(?:^|[;&|]\s*)gh\s+pr\s+create\b/;
+
 function branchesIn(command: string): string[] {
-  return BRANCH_IN_COMMAND.flatMap((re) => [...command.matchAll(re)].map((m) => m[1].replace(/^refs\/heads\//, "")));
+  return BRANCH_IN_COMMAND.flatMap((re) =>
+    [...command.matchAll(re)]
+      .map((m) => m[1].replace(/^refs\/heads\//, "").replace(/^origin\//, ""))
+      .filter((b) => !NOT_A_BRANCH.has(b)),
+  );
+}
+
+/** A PR URL for the watched repo, wherever an agent printed it. */
+const PR_URL = new RegExp(`https?://github\\.com/${REPO.replace(/[/.]/g, "\\$&")}/pull/(\\d+)`, "g");
+
+function prsIn(text: string): number[] {
+  return [...text.matchAll(PR_URL)].map((m) => Number(m[1]));
+}
+
+function resultText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.flatMap((b) => (b && typeof b === "object" && "text" in b && typeof b.text === "string" ? [b.text] : [])).join("\n");
 }
 
 /** How much conversation the panel shows, and how long one message may run before it is cut. */
@@ -178,6 +202,7 @@ const emptyRead = (): TranscriptRead => ({
   times: [],
   timesByBranch: new Map(),
   branches: new Set(),
+  prs: new Set(),
   lastBranch: null,
   events: [],
   lastWords: null,
@@ -188,6 +213,7 @@ const emptyRead = (): TranscriptRead => ({
 /** Reads one transcript into `out`; a subagent's file adds its branches and work to the session that spawned it. */
 async function readTranscript(path: string, sessionId: string, sinceMs: number, out: TranscriptRead, subagent: boolean): Promise<void> {
   const pending = new Map<string, { at: string; branch: string | null; kind: LocalEvent["kind"]; label: string }>();
+  const pendingPr = new Set<string>();
   const lines = createInterface({ input: createReadStream(path), crlfDelay: Infinity });
   for await (const line of lines) {
     if (!line) continue;
@@ -224,11 +250,20 @@ async function readTranscript(path: string, sessionId: string, sinceMs: number, 
       if (!subagent && d.type === "user" && block.type === "tool_result") out.midTool = false;
       if (block.type === "tool_use" && block.name === "Bash") {
         const command = String((block.input as { command?: string })?.command ?? "");
-        for (const b of branchesIn(command)) out.branches.add(b);
+        for (const b of branchesIn(command)) {
+          out.branches.add(b);
+          const branchTimes = out.timesByBranch.get(b) ?? [];
+          branchTimes.push(ts);
+          out.timesByBranch.set(b, branchTimes);
+          if (!subagent) out.lastBranch = b;
+        }
+        if (GH_PR_CREATE.test(command)) pendingPr.add(block.id as string);
         const c = classify(command);
         if (c) pending.set(block.id as string, { at: d.timestamp as string, branch, ...c });
       }
       if (block.type === "tool_result") {
+        if (pendingPr.delete(block.tool_use_id as string))
+          for (const n of prsIn(resultText(block.content))) out.prs.add(n);
         const p = pending.get(block.tool_use_id as string);
         if (!p) continue;
         pending.delete(block.tool_use_id as string);
@@ -267,6 +302,7 @@ async function readSession(file: string, sessionId: string, sinceMs: number): Pr
     times: [...main.times],
     timesByBranch: new Map([...main.timesByBranch].map(([b, t]) => [b, [...t]])),
     branches: new Set(main.branches),
+    prs: new Set(main.prs),
     events: [...main.events],
   };
   const subagents = join(file.replace(/\.jsonl$/, ""), "subagents");
@@ -278,6 +314,7 @@ async function readSession(file: string, sessionId: string, sinceMs: number): Pr
       out.times.push(...sub.times);
       for (const [b, t] of sub.timesByBranch) out.timesByBranch.set(b, [...(out.timesByBranch.get(b) ?? []), ...t]);
       for (const b of sub.branches) out.branches.add(b);
+      for (const n of sub.prs) out.prs.add(n);
       out.events.push(...sub.events);
     }
   return out.times.length ? out : null;
@@ -286,7 +323,7 @@ async function readSession(file: string, sessionId: string, sinceMs: number): Pr
 function currentBranch(dir: string): string | null {
   if (!existsSync(dir)) return null;
   try {
-    return execFileSync("git", ["-C", dir, "branch", "--show-current"], { encoding: "utf8" }).trim() || null;
+    return execFileSync("git", ["-C", dir, "branch", "--show-current"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || null;
   } catch {
     return null; // the folder is no longer a git checkout
   }
@@ -303,7 +340,92 @@ function modelId(raw: unknown): string | null {
   }
 }
 
-function readOpenCode(sinceMs: number): Session[] {
+function readOpenCodeMessages(db: DatabaseSync, sessionId: string, directory: string, sinceMs: number): TranscriptRead {
+  const out = emptyRead();
+  out.cwd = directory;
+  const rows = db
+    .prepare("select type, time_created, data from session_message where session_id = ? and time_created >= ? order by seq")
+    .all(sessionId, sinceMs) as Array<{ type: string; time_created: number; data: string }>;
+  const pendingPr = new Set<string>();
+  let activeBranch: string | null = null;
+  const at = (ts: number) => new Date(ts).toISOString();
+  const seenOn = (branch: string, ts: number) => {
+    const times = out.timesByBranch.get(branch) ?? [];
+    times.push(ts);
+    out.timesByBranch.set(branch, times);
+  };
+  for (const row of rows) {
+    let d: Record<string, unknown>;
+    try {
+      d = JSON.parse(row.data) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const ts = Number(row.time_created);
+    if (row.type === "location-switched") {
+      if (!Number.isNaN(ts) && ts >= sinceMs) out.times.push(ts);
+      const location = (d.location as { directory?: unknown } | undefined)?.directory;
+      if (typeof location === "string") {
+        out.cwd = location;
+        const branch = currentBranch(location);
+        if (branch) {
+          activeBranch = branch;
+          out.branches.add(branch);
+          out.lastBranch = branch;
+          seenOn(branch, ts);
+        }
+      }
+      continue;
+    }
+    if (row.type === "user") {
+      if (!Number.isNaN(ts) && ts >= sinceMs) out.times.push(ts);
+      const text = typeof d.text === "string" ? d.text.trim() : "";
+      if (text) {
+        remember(out, "user", text, at(ts));
+        out.firstPrompt ??= text.slice(0, 120);
+      }
+      if (activeBranch) seenOn(activeBranch, ts);
+      continue;
+    }
+    if (row.type !== "assistant") continue;
+    if (!Number.isNaN(ts) && ts >= sinceMs) out.times.push(ts);
+    const content = Array.isArray(d.content) ? (d.content as Array<Record<string, unknown>>) : [];
+    for (const block of content) {
+      if (block.type === "text" && typeof block.text === "string" && block.text.trim()) {
+        out.lastWords = { text: block.text.trim(), at: at(ts) };
+        remember(out, "agent", block.text.trim(), out.lastWords.at);
+      }
+      if (block.type !== "tool") continue;
+      out.midTool = true;
+      const toolId = typeof block.id === "string" ? block.id : "";
+      const state = block.state as { input?: Record<string, unknown>; content?: unknown; status?: string } | undefined;
+      const command = typeof state?.input?.command === "string" ? state.input.command : "";
+      if (command) {
+        for (const branch of branchesIn(command)) {
+          out.branches.add(branch);
+          activeBranch = branch;
+          out.lastBranch = branch;
+          seenOn(branch, ts);
+        }
+        if (toolId && GH_PR_CREATE.test(command)) pendingPr.add(toolId);
+      }
+      if (toolId && pendingPr.delete(toolId)) {
+        for (const n of prsIn(resultText(state?.content))) out.prs.add(n);
+      }
+      if (state?.status === "completed") out.midTool = false;
+    }
+    if (activeBranch) seenOn(activeBranch, ts);
+  }
+  return out;
+}
+
+interface OpenCodeSession {
+  session: Session;
+  branches: Set<string>;
+  prs: Set<number>;
+}
+
+function readOpenCode(sinceMs: number, knownBranches: Set<string> | null): OpenCodeSession[] {
   if (!existsSync(OPENCODE_DB)) return [];
   const db = new DatabaseSync(OPENCODE_DB, { readOnly: true });
   const rows = db
@@ -312,34 +434,46 @@ function readOpenCode(sinceMs: number): Session[] {
          from session_v2 where time_updated >= ? and parent_id is null and time_archived is null and tokens_input > 0`,
     )
     .all(sinceMs) as Array<Record<string, string | number | null>>;
-  db.close();
-  return rows.flatMap((r) => {
-    if (!isGaiaPath(String(r.directory))) return [];
-    const start = new Date(Number(r.time_created)).toISOString();
-    const end = new Date(Number(r.time_updated)).toISOString();
-    const model = modelId(r.model);
+  const out = rows.flatMap((r) => {
+    const directory = String(r.directory);
+    const read = readOpenCodeMessages(db, String(r.id), directory, sinceMs);
+    const branch = read.lastBranch ?? currentBranch(directory);
+    if (branch) {
+      read.branches.add(branch);
+      read.lastBranch ??= branch;
+    }
+    const relevant = isGaiaPath(directory) || read.prs.size > 0 || [...read.branches].some((b) => (knownBranches ? knownBranches.has(b) : true));
+    if (!relevant) return [];
+    const start = read.times.length ? new Date(Math.min(...read.times)).toISOString() : new Date(Number(r.time_created)).toISOString();
+    const end = read.times.length ? new Date(Math.max(...read.times)).toISOString() : new Date(Number(r.time_updated)).toISOString();
     return [
       {
-        id: String(r.id),
-        tool: "opencode" as const,
-        title: String(r.title || "Untitled"),
-        folder: basename(String(r.directory)),
-        branch: currentBranch(String(r.directory)),
-        state: r.time_busy ? ("running" as const) : ("idle" as const),
-        model,
-        start,
-        end,
-        activity: [[start, end]] as Array<[string, string]>,
-        branchActivity: {} as Record<string, Array<[string, string]>>,
-        lastWords: null,
-        recent: [],
-        activity_state: null,
-        costUsd: Number(r.cost) || null,
-        tokens: Number(r.tokens_input) + Number(r.tokens_output) || null,
-        contextPct: null,
+        session: {
+          id: String(r.id),
+          tool: "opencode" as const,
+          title: String(r.title || "Untitled"),
+          folder: basename(directory),
+          branch: read.lastBranch,
+          state: r.time_busy || Date.now() - Number(r.time_updated) < 2 * 60 * 1000 ? ("running" as const) : ("idle" as const),
+          model: modelId(r.model),
+          start,
+          end,
+          activity: bursts(read.times.length ? read.times : [Number(r.time_created), Number(r.time_updated)]),
+          branchActivity: Object.fromEntries([...read.timesByBranch].map(([b, times]) => [b, bursts(times)])),
+          lastWords: read.lastWords,
+          recent: read.recent,
+          activity_state: read.midTool ? ("tool" as const) : read.lastWords ? ("talking" as const) : null,
+          costUsd: Number(r.cost) || null,
+          tokens: Number(r.tokens_input) + Number(r.tokens_output) || null,
+          contextPct: null,
+        },
+        branches: read.branches,
+        prs: read.prs,
       },
     ];
   });
+  db.close();
+  return out;
 }
 
 function conductorState(status: string): Session["state"] {
@@ -348,7 +482,7 @@ function conductorState(status: string): Session["state"] {
   return "idle";
 }
 
-export async function collectSessions(sinceMs: number): Promise<SessionData> {
+export async function collectSessions(sinceMs: number, knownBranches: Set<string> | null = null): Promise<SessionData> {
   const conductor = readConductor();
   const data: SessionData = {
     sessions: [],
@@ -356,6 +490,8 @@ export async function collectSessions(sinceMs: number): Promise<SessionData> {
     prsBySession: new Map(),
     localEvents: [],
   };
+  const isWatched = (cwd: string, branches: Set<string>, prs: Set<number>) =>
+    isGaiaPath(cwd) || prs.size > 0 || [...branches].some((b) => (knownBranches ? knownBranches.has(b) : true));
   const files = readdirSync(CLAUDE_PROJECTS, { withFileTypes: true })
     .flatMap((d) => {
       if (!d.isDirectory()) return [];
@@ -366,7 +502,7 @@ export async function collectSessions(sinceMs: number): Promise<SessionData> {
     if (statSync(file).mtimeMs < sinceMs) continue;
     const claudeId = basename(file, ".jsonl");
     const t = await readSession(file, claudeId, sinceMs);
-    if (!t || !isGaiaPath(t.cwd)) continue;
+    if (!t || !isWatched(t.cwd, t.branches, t.prs)) continue;
     const c = conductor.get(claudeId);
     const tool: Tool = c ? "conductor" : t.cwd.includes("/.bb-plugins/") ? "bb" : "claude-code";
     const id = c?.id ?? claudeId;
@@ -392,13 +528,14 @@ export async function collectSessions(sinceMs: number): Promise<SessionData> {
       contextPct: c?.contextPct ?? null,
     });
     data.branchesBySession.set(id, t.branches);
-    if (c) data.prsBySession.set(id, new Set(c.prs));
+    const prs = new Set([...(c?.prs ?? []), ...t.prs]);
+    if (prs.size) data.prsBySession.set(id, prs);
     data.localEvents.push(...t.events.map((e) => ({ ...e, sessionId: id })));
   }
-  for (const s of readOpenCode(sinceMs)) {
-    if (s.branch) s.branchActivity[s.branch] = s.activity;
-    data.sessions.push(s);
-    data.branchesBySession.set(s.id, new Set(s.branch ? [s.branch] : []));
+  for (const o of readOpenCode(sinceMs, knownBranches)) {
+    data.sessions.push(o.session);
+    data.branchesBySession.set(o.session.id, o.branches);
+    if (o.prs.size) data.prsBySession.set(o.session.id, o.prs);
   }
   return data;
 }
