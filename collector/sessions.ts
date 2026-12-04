@@ -230,28 +230,34 @@ async function readTranscript(path: string, sessionId: string, sinceMs: number, 
     if (typeof d.cwd === "string" && !subagent) out.cwd = d.cwd;
     const ts = typeof d.timestamp === "string" ? Date.parse(d.timestamp) : NaN;
     const branch = typeof d.gitBranch === "string" && d.gitBranch !== "HEAD" ? d.gitBranch : null;
-    if (Number.isNaN(ts) || ts < sinceMs) continue;
-    out.times.push(ts);
-    if (branch) {
-      const branchTimes = out.timesByBranch.get(branch) ?? [];
-      branchTimes.push(ts);
-      out.timesByBranch.set(branch, branchTimes);
-      out.branches.add(branch);
-      if (!subagent) out.lastBranch = branch;
+    // A branch and a PR link outlive the activity window: a long-lived session that opened a still-open PR
+    // belongs to that conversation even after it has moved on to another branch.
+    if (branch) out.branches.add(branch);
+    const inWindow = !Number.isNaN(ts) && ts >= sinceMs;
+    if (inWindow) {
+      out.times.push(ts);
+      if (branch) {
+        const branchTimes = out.timesByBranch.get(branch) ?? [];
+        branchTimes.push(ts);
+        out.timesByBranch.set(branch, branchTimes);
+        if (!subagent) out.lastBranch = branch;
+      }
     }
     const content = (d.message as { content?: unknown } | undefined)?.content;
-    if (!subagent) for (const text of spokenText(d.type, content)) remember(out, d.type === "user" ? "user" : "agent", text, d.timestamp as string);
-    if (typeof content === "string" && d.type === "user" && !subagent) out.firstPrompt ??= content.slice(0, 120);
+    if (inWindow && !subagent)
+      for (const text of spokenText(d.type, content)) remember(out, d.type === "user" ? "user" : "agent", text, d.timestamp as string);
+    if (inWindow && typeof content === "string" && d.type === "user" && !subagent) out.firstPrompt ??= content.slice(0, 120);
     if (!Array.isArray(content)) continue;
     for (const block of content as Array<Record<string, unknown>>) {
-      if (!subagent && d.type === "assistant" && block.type === "text" && typeof block.text === "string" && block.text.trim())
+      if (inWindow && !subagent && d.type === "assistant" && block.type === "text" && typeof block.text === "string" && block.text.trim())
         out.lastWords = { text: block.text.trim(), at: d.timestamp as string };
-      if (!subagent && d.type === "assistant") out.midTool = block.type === "tool_use";
-      if (!subagent && d.type === "user" && block.type === "tool_result") out.midTool = false;
+      if (inWindow && !subagent && d.type === "assistant") out.midTool = block.type === "tool_use";
+      if (inWindow && !subagent && d.type === "user" && block.type === "tool_result") out.midTool = false;
       if (block.type === "tool_use" && block.name === "Bash") {
         const command = String((block.input as { command?: string })?.command ?? "");
         for (const b of branchesIn(command)) {
           out.branches.add(b);
+          if (!inWindow) continue;
           const branchTimes = out.timesByBranch.get(b) ?? [];
           branchTimes.push(ts);
           out.timesByBranch.set(b, branchTimes);
@@ -259,7 +265,7 @@ async function readTranscript(path: string, sessionId: string, sinceMs: number, 
         }
         if (GH_PR_CREATE.test(command)) pendingPr.add(block.id as string);
         const c = classify(command);
-        if (c) pending.set(block.id as string, { at: d.timestamp as string, branch, ...c });
+        if (c && inWindow) pending.set(block.id as string, { at: d.timestamp as string, branch, ...c });
       }
       if (block.type === "tool_result") {
         if (pendingPr.delete(block.tool_use_id as string))
