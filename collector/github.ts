@@ -3,47 +3,197 @@ import { execFileSync } from "node:child_process";
 const API = "https://api.github.com";
 const PER_PAGE = 100;
 
-/** The gh CLI's own login, read once: one credential for the Mac and the server, nothing extra to configure. */
-let cachedToken: string | null = null;
-function token(): string {
-  cachedToken ??= process.env.GITHUB_TOKEN ?? execFileSync("gh", ["auth", "token"], { encoding: "utf8" }).trim();
-  return cachedToken;
-}
-
 /** A GitHub call that has not answered in this long has hung; without a limit it stalls the whole refresh for minutes. */
 const REQUEST_TIMEOUT_MS = 30_000;
+/** Secondary limits answer in seconds; a hostile Retry-After must not stall a refresh for minutes. */
+const SECONDARY_WAIT_CAP_MS = 90_000;
+/** A primary limit resets hourly. Wait out a reset this close so the refresh finishes; otherwise fail and let the poll retry. */
+const PRIMARY_WAIT_CAP_MS = 60_000;
 
-async function request(url: string, init: { method?: string; body?: string } = {}): Promise<Response> {
-  const res = await fetch(url.startsWith("http") ? url : `${API}/${url}`, {
+/** GitHub counts limits per token and per bucket, so every token has its own hourly budget for each kind of call. */
+type Bucket = "core" | "search" | "graphql";
+
+interface Slot {
+  token: string;
+  /** Epoch ms until which this token's bucket is empty. 0 means usable now. */
+  coolUntil: Record<Bucket, number>;
+  /** A 401 means the token is revoked: never send it again in this process. */
+  revoked: boolean;
+}
+
+const emptyCooldowns = (): Record<Bucket, number> => ({ core: 0, search: 0, graphql: 0 });
+
+/**
+ * GITHUB_TOKENS is a comma- or whitespace-separated list. GITHUB_TOKEN and then the gh CLI's login keep the
+ * single-token setup working unchanged.
+ */
+function tokenList(): string[] {
+  const listed = (process.env.GITHUB_TOKENS ?? "")
+    .split(/[\s,]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+  if (listed.length) return [...new Set(listed)];
+  const single = process.env.GITHUB_TOKEN?.trim();
+  if (single) return [single];
+  try {
+    const gh = execFileSync("gh", ["auth", "token"], { encoding: "utf8" }).trim();
+    return gh ? [gh] : [];
+  } catch {
+    return [];
+  }
+}
+
+/** One anonymous slot (60 requests/hour) keeps a tokenless run working. */
+const configured = tokenList();
+const slots: Slot[] = (configured.length ? configured : [""]).map((token) => ({ token, coolUntil: emptyCooldowns(), revoked: false }));
+let cursor = 0;
+
+/** Only the tail is ever logged: enough to tell tokens apart, not enough to use one. */
+const mask = (token: string) => (token ? `…${token.slice(-4)}` : "anonymous");
+
+if (configured.length) console.log(`[inflight] GitHub: ${slots.length} token(s) in rotation (${slots.map((s) => mask(s.token)).join(", ")})`);
+else console.log("[inflight] GitHub: no token, 60 requests/hour shared with this IP");
+
+function bucketOf(path: string): Bucket {
+  if (path === "graphql" || path.includes("/graphql")) return "graphql";
+  if (path.includes("/search/")) return "search";
+  return "core";
+}
+
+/** The next token with room in `bucket`, round-robin, or null when every live token is cooling. */
+function pick(bucket: Bucket): Slot | null {
+  const now = Date.now();
+  for (let i = 0; i < slots.length; i++) {
+    const slot = slots[(cursor + i) % slots.length];
+    if (!slot.revoked && slot.coolUntil[bucket] <= now) {
+      cursor = (cursor + i + 1) % slots.length;
+      return slot;
+    }
+  }
+  return null;
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function messageOf(body: string): string {
+  try {
+    return (JSON.parse(body) as { message?: string }).message ?? body;
+  } catch {
+    return body;
+  }
+}
+
+/** What GitHub asks us to wait for a secondary limit, or 0 when the refusal is something else. */
+function secondaryWait(res: Response, body: string): number {
+  const retry = res.headers.get("retry-after");
+  if (retry) {
+    const secs = Number(retry);
+    const ms = Number.isFinite(secs) ? (secs + 1) * 1000 : Date.parse(retry) - Date.now();
+    if (Number.isFinite(ms)) return Math.min(Math.max(ms, 1_000), SECONDARY_WAIT_CAP_MS);
+  }
+  const message = body.toLowerCase();
+  if (message.includes("secondary rate limit") || message.includes("abuse detection")) return 30_000;
+  return 0;
+}
+
+async function send(path: string, init: { method?: string; body?: string }, slot: Slot): Promise<Response> {
+  const url = path.startsWith("http") ? path : `${API}/${path}`;
+  return fetch(url, {
     ...init,
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    headers: { authorization: `Bearer ${token()}`, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28" },
+    headers: {
+      accept: "application/vnd.github+json",
+      "x-github-api-version": "2022-11-28",
+      ...(slot.token ? { authorization: `Bearer ${slot.token}` } : {}),
+    },
   });
-  if (!res.ok) throw new Error(`GitHub ${res.status} for ${url}: ${(await res.text()).slice(0, 300)}`);
-  return res;
+}
+
+/**
+ * One API call, retried on another token when GitHub says this token's budget is gone.
+ * Returns the token that answered, so GraphQL can bench it for its own bucket too.
+ */
+async function request(path: string, init: { method?: string; body?: string } = {}): Promise<{ res: Response; slot: Slot }> {
+  const bucket = bucketOf(path);
+  for (let turn = 0; turn <= slots.length + 3; turn++) {
+    const slot = pick(bucket);
+    if (!slot) {
+      const live = slots.filter((s) => !s.revoked);
+      if (!live.length) throw new Error("GitHub rejected every configured token (401)");
+      const until = Math.min(...live.map((s) => s.coolUntil[bucket]));
+      const wait = until - Date.now();
+      if (wait > 0 && wait <= PRIMARY_WAIT_CAP_MS) {
+        console.warn(`[inflight] GitHub ${bucket} budget is empty; waiting ${Math.ceil(wait / 1000)}s for the reset`);
+        await sleep(wait);
+        continue;
+      }
+      throw new Error(`GitHub ${bucket} rate limit: all ${live.length} token(s) empty until ${new Date(until).toISOString()}`);
+    }
+
+    const res = await send(path, init, slot);
+    if (res.ok) return { res, slot };
+
+    const body = await res.text();
+    const message = messageOf(body);
+
+    if (res.status === 401) {
+      slot.revoked = true;
+      console.warn(`[inflight] GitHub token ${mask(slot.token)} is no longer valid (401); dropping it`);
+      continue;
+    }
+
+    if (res.status === 403 || res.status === 429) {
+      const wait = secondaryWait(res, body);
+      if (wait > 0) {
+        console.warn(`[inflight] GitHub secondary rate limit; waiting ${Math.ceil(wait / 1000)}s`);
+        await sleep(wait);
+        continue;
+      }
+      if (/rate limit/i.test(message)) {
+        const reset = Number(res.headers.get("x-ratelimit-reset")) * 1000 || Date.now() + 60_000;
+        const spent = res.headers.get("x-ratelimit-resource");
+        const spentBucket: Bucket = spent === "search" || spent === "graphql" ? spent : bucket;
+        slot.coolUntil[spentBucket] = Math.max(slot.coolUntil[spentBucket], reset);
+        console.warn(`[inflight] GitHub ${spentBucket} budget is empty on ${mask(slot.token)} until ${new Date(reset).toISOString()}; rotating`);
+        continue;
+      }
+    }
+
+    throw new Error(`GitHub ${res.status} for ${path}: ${message.slice(0, 300)}`);
+  }
+  throw new Error(`GitHub rate limit: no token left to try for ${path}`);
 }
 
 export async function getJson<T>(path: string): Promise<T> {
-  return (await (await request(path)).json()) as T;
+  return (await (await request(path)).res.json()) as T;
 }
 
 /** Every page of a list endpoint, following the Link header. */
-async function allPages<T>(path: string, pick: (page: unknown) => T[]): Promise<T[]> {
+async function allPages<T>(path: string, take: (page: unknown) => T[]): Promise<T[]> {
   const out: T[] = [];
   let next: string | null = `${path}${path.includes("?") ? "&" : "?"}per_page=${PER_PAGE}`;
   while (next) {
-    const res: Response = await request(next);
-    out.push(...pick(await res.json()));
+    const { res } = await request(next);
+    out.push(...take(await res.json()));
     next = /<([^>]+)>;\s*rel="next"/.exec(res.headers.get("link") ?? "")?.[1] ?? null;
   }
   return out;
 }
 
 async function graphql<T>(query: string): Promise<T> {
-  const res = await request("graphql", { method: "POST", body: JSON.stringify({ query }) });
-  const body = (await res.json()) as { data: T; errors?: unknown };
-  if (body.errors) throw new Error(`GitHub GraphQL: ${JSON.stringify(body.errors).slice(0, 300)}`);
-  return body.data;
+  for (let turn = 0; turn <= slots.length + 1; turn++) {
+    const { res, slot } = await request("graphql", { method: "POST", body: JSON.stringify({ query }) });
+    const body = (await res.json()) as { data: T; errors?: Array<{ type?: string; message?: string }> };
+    if (!body.errors) return body.data;
+    if (body.errors.some((e) => /rate limit|RATE_LIMITED/i.test(`${e.type ?? ""} ${e.message ?? ""}`))) {
+      const reset = Number(res.headers.get("x-ratelimit-reset")) * 1000 || Date.now() + 60_000;
+      slot.coolUntil.graphql = Math.max(slot.coolUntil.graphql, reset);
+      console.warn(`[inflight] GitHub GraphQL budget is empty on ${mask(slot.token)} until ${new Date(reset).toISOString()}; rotating`);
+      continue;
+    }
+    throw new Error(`GitHub GraphQL: ${JSON.stringify(body.errors).slice(0, 300)}`);
+  }
+  throw new Error("GitHub GraphQL: every token's budget is empty");
 }
 
 export async function pool<I, O>(items: I[], size: number, fn: (item: I) => Promise<O>): Promise<O[]> {
@@ -169,7 +319,7 @@ export async function ensureWebhook(repo: string, url: string, secret: string): 
   const hooks = await getJson<Array<{ id: number; config: { url?: string } }>>(`repos/${repo}/hooks`);
   const existing = hooks.find((h) => h.config.url?.endsWith(WEBHOOK_MARKER) && h.config.url.includes("trycloudflare.com"));
   const body = JSON.stringify({ active: true, events: WEBHOOK_EVENTS, config: { url, content_type: "json", secret, insecure_ssl: "0" } });
-  const res = existing
+  const { res } = existing
     ? await request(`repos/${repo}/hooks/${existing.id}`, { method: "PATCH", body })
     : await request(`repos/${repo}/hooks`, { method: "POST", body: JSON.stringify({ name: "web", ...JSON.parse(body) }) });
   return ((await res.json()) as { id: number }).id;

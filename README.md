@@ -84,7 +84,8 @@ Mac uploader ── POST /api/local every 10s ──▶  Vite dev server + live 
 | `INFLIGHT_WEBHOOK_SECRET` | server, tunnel | HMAC secret GitHub signs webhooks with |
 | `INFLIGHT_WEBHOOK_PORT` | server, tunnel | webhook listener port (default 5198) |
 | `INFLIGHT_STATE` | server | saved state file (default `~/.cache/inflight/state.json`) |
-| `GITHUB_TOKEN` | server, CLI | GitHub token; defaults to `gh auth token` |
+| `GITHUB_TOKENS` | server, CLI | comma- or space-separated GitHub tokens, rotated per request so N tokens give N budgets (recommended) |
+| `GITHUB_TOKEN` | server, CLI | single GitHub token, used when `GITHUB_TOKENS` is unset; defaults to `gh auth token` |
 | `CLOUDFLARED` | tunnel | path to `cloudflared` |
 | `INFLIGHT_SERVER` | uploader | the board's URL |
 | `INFLIGHT_PUSH_MS` | uploader | upload interval (default 10s) |
