@@ -8,6 +8,18 @@ const WINDOW_HOURS = 30;
 
 let branches: string[] | null = null;
 let prBranches: string[] | null = null;
+// Seed from the board so a restart uploads at once instead of reading every worktree in the repo.
+try {
+  const r = await fetch(`${SERVER}/snapshot.json`);
+  if (r.ok) {
+    const snap = (await r.json()) as { prs?: Array<{ branch: string; state: string }> };
+    const prs = snap.prs ?? [];
+    branches = prs.flatMap((p) => (p.state === "open" ? [p.branch] : []));
+    prBranches = prs.map((p) => p.branch);
+  }
+} catch {
+  // The server is down or still starting; the first upload will fill these in.
+}
 for (;;) {
   const started = Date.now();
   try {
