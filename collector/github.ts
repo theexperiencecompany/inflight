@@ -111,11 +111,18 @@ async function send(path: string, init: { method?: string; body?: string }, slot
 
 /**
  * One API call, retried on another token when GitHub says this token's budget is gone.
+ * `retryOn` lists statuses that mean "this token can't do this call", so another token gets a turn
+ * (webhook management is admin-only, while the read tokens are not).
  * Returns the token that answered, so GraphQL can bench it for its own bucket too.
  */
-async function request(path: string, init: { method?: string; body?: string } = {}): Promise<{ res: Response; slot: Slot }> {
+async function request(
+  path: string,
+  init: { method?: string; body?: string } = {},
+  retryOn: readonly number[] = [],
+): Promise<{ res: Response; slot: Slot }> {
   const bucket = bucketOf(path);
   let serverErrors = 0;
+  let last: string | null = null;
   for (let turn = 0; turn <= slots.length + 3; turn++) {
     const slot = pick(bucket);
     if (!slot) {
@@ -136,6 +143,7 @@ async function request(path: string, init: { method?: string; body?: string } = 
 
     const body = await res.text();
     const message = messageOf(body);
+    last = `${res.status} for ${path}: ${message.slice(0, 300)}`;
 
     if (res.status === 401) {
       slot.revoked = true;
@@ -166,9 +174,10 @@ async function request(path: string, init: { method?: string; body?: string } = 
       }
     }
 
+    if (retryOn.includes(res.status)) continue;
     throw new Error(`GitHub ${res.status} for ${path}: ${message.slice(0, 300)}`);
   }
-  throw new Error(`GitHub rate limit: no token left to try for ${path}`);
+  throw new Error(`GitHub ${last ?? `no token left to try for ${path}`}`);
 }
 
 export async function getJson<T>(path: string): Promise<T> {
@@ -321,13 +330,17 @@ export const WEBHOOK_EVENTS = [
 ];
 const WEBHOOK_MARKER = "/api/github";
 
-/** Create the board's webhook on the repo, or move the existing one to `url`; returns its id. */
+/**
+ * Create the board's webhook on the repo, or move the existing one to `url`; returns its id.
+ * Managing hooks is admin-only while the read tokens are not, so a 404 from one token just means "try the next".
+ */
 export async function ensureWebhook(repo: string, url: string, secret: string): Promise<number> {
-  const hooks = await getJson<Array<{ id: number; config: { url?: string } }>>(`repos/${repo}/hooks`);
+  const { res: list } = await request(`repos/${repo}/hooks`, {}, [403, 404]);
+  const hooks = (await list.json()) as Array<{ id: number; config: { url?: string } }>;
   const existing = hooks.find((h) => h.config.url?.endsWith(WEBHOOK_MARKER) && h.config.url.includes("trycloudflare.com"));
   const body = JSON.stringify({ active: true, events: WEBHOOK_EVENTS, config: { url, content_type: "json", secret, insecure_ssl: "0" } });
   const { res } = existing
-    ? await request(`repos/${repo}/hooks/${existing.id}`, { method: "PATCH", body })
-    : await request(`repos/${repo}/hooks`, { method: "POST", body: JSON.stringify({ name: "web", ...JSON.parse(body) }) });
+    ? await request(`repos/${repo}/hooks/${existing.id}`, { method: "PATCH", body }, [403, 404])
+    : await request(`repos/${repo}/hooks`, { method: "POST", body: JSON.stringify({ name: "web", ...JSON.parse(body) }) }, [403, 404]);
   return ((await res.json()) as { id: number }).id;
 }
