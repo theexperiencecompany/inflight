@@ -115,6 +115,7 @@ async function send(path: string, init: { method?: string; body?: string }, slot
  */
 async function request(path: string, init: { method?: string; body?: string } = {}): Promise<{ res: Response; slot: Slot }> {
   const bucket = bucketOf(path);
+  let serverErrors = 0;
   for (let turn = 0; turn <= slots.length + 3; turn++) {
     const slot = pick(bucket);
     if (!slot) {
@@ -139,6 +140,12 @@ async function request(path: string, init: { method?: string; body?: string } = 
     if (res.status === 401) {
       slot.revoked = true;
       console.warn(`[inflight] GitHub token ${mask(slot.token)} is no longer valid (401); dropping it`);
+      continue;
+    }
+
+    // GitHub 502s a call now and then; one retry is cheaper than failing the whole refresh.
+    if ((res.status === 500 || res.status === 502 || res.status === 503 || res.status === 504) && serverErrors++ < 2) {
+      await sleep(500 * 2 ** serverErrors);
       continue;
     }
 
