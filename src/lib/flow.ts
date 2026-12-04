@@ -124,7 +124,8 @@ export function buildFlow(span: Span, workflow: WorkflowJob[], jobDurations: Rec
     let best: Group | null = null;
     let score = 0;
     for (const g of groups) {
-      const s = matchScore(lane.name, basesOf.get(g.id)!);
+      // A group added below for an unmatched lane has no entry in basesOf yet; its own label is its only alias.
+      const s = matchScore(lane.name, basesOf.get(g.id) ?? [g.label]);
       if (s > score) [best, score] = [g, s];
     }
     if (best) best.jobs.push(lane);
