@@ -239,6 +239,7 @@ function buildPr(
       number: g.number,
       title: g.title,
       url: g.url,
+      author: g.author?.login ?? "",
       branch: g.headRefName,
       base: g.baseRefName,
       state: g.state === "MERGED" ? "merged" : g.state === "CLOSED" ? "closed" : "open",

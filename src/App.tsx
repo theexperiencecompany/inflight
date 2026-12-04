@@ -3,6 +3,7 @@ import { DetailPanel } from "./components/DetailPanel.tsx";
 import { RunSheet } from "./components/RunSheet.tsx";
 import { Timeline } from "./components/Timeline.tsx";
 import { TopBar } from "./components/TopBar.tsx";
+import { type AuthorFilter, VIEWER_LOGIN } from "./lib/author.ts";
 import { buildRows, deploys, fitWindow, type GroupBy, groupRows, type OrderBy, summarize } from "./lib/derive.ts";
 import { SnapshotContext } from "./lib/context.ts";
 import { freshness, type StreamHealth } from "./lib/freshness.ts";
@@ -37,10 +38,10 @@ function Board({ snap, stream, refresh, loadError, onRefresh }: { snap: Snapshot
   const clock = useWallClock();
   // A demo snapshot is frozen at the moment it was made; judge its freshness by that moment, not today.
   const fresh = freshness(snap, stream, DEMO ? now : clock, loadError);
-  const split = useMemo(() => timeSplit(snap.prs, now), [snap, now]);
   const [pxPerMin, setPxPerMin] = useState<number | null>(SAVED_VIEW ? clampZoom(SAVED_VIEW.pxPerMin) : null);
   const [group, setGroup] = useState<GroupBy>(SAVED_VIEW?.group ?? "stage");
   const [order, setOrder] = useState<OrderBy>(SAVED_VIEW?.order ?? "merge");
+  const [author, setAuthor] = useState<AuthorFilter>(SAVED_VIEW?.author ?? "mine");
   const [selected, setSelected] = useState<number | null>(null);
   const [run, setRun] = useState<OpenRun | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -48,14 +49,17 @@ function Board({ snap, stream, refresh, loadError, onRefresh }: { snap: Snapshot
   const anchor = useRef<{ t: number; offset: number } | null>(SAVED_VIEW ? { t: now - SAVED_VIEW.leftBeforeNowMs, offset: 0 } : null);
 
   const rows = useMemo(() => buildRows(snap, now), [snap, now]);
-  const groups = useMemo(() => groupRows(rows, now, group, order), [rows, now, group, order]);
-  const summary = useMemo(() => summarize(rows), [rows]);
-  const deployMarks = useMemo(() => deploys(rows), [rows]);
+  // The board is one person's desk by default; everyone else's PRs are one choice away.
+  const visible = useMemo(() => (author === "all" ? rows : rows.filter((r) => r.pr.author === VIEWER_LOGIN)), [rows, author]);
+  const split = useMemo(() => timeSplit(visible.map((r) => r.pr), now), [visible, now]);
+  const groups = useMemo(() => groupRows(visible, now, group, order), [visible, now, group, order]);
+  const summary = useMemo(() => summarize(visible), [visible]);
+  const deployMarks = useMemo(() => deploys(visible), [visible]);
   const ordered = useMemo(() => groups.flatMap((g) => (g.history ? [] : g.rows)), [groups]);
   const start = Math.floor(ms(snap.windowStart) / HOUR) * HOUR;
 
   // First paint: fit the work in progress, from its oldest start to its last expected live time, to this display.
-  const fit = useMemo(() => fitWindow(rows, now), [rows, now]);
+  const fit = useMemo(() => fitWindow(visible, now), [visible, now]);
   const nowAt = (now - fit.from) / (fit.to - fit.from);
   useLayoutEffect(() => {
     if (pxPerMin !== null || !scrollRef.current) return;
@@ -82,7 +86,7 @@ function Board({ snap, stream, refresh, loadError, onRefresh }: { snap: Snapshot
     const el = scrollRef.current;
     if (!el || pxPerMin === null || DEMO) return;
     const left = scale.start + (el.scrollLeft / pxPerMin) * MINUTE;
-    saveViewPrefs({ pxPerMin, leftBeforeNowMs: now - left, scrollTop: el.scrollTop, group, order });
+    saveViewPrefs({ pxPerMin, leftBeforeNowMs: now - left, scrollTop: el.scrollTop, group, order, author });
   });
   useEffect(() => {
     const el = scrollRef.current;
@@ -98,8 +102,8 @@ function Board({ snap, stream, refresh, loadError, onRefresh }: { snap: Snapshot
       el.removeEventListener("scroll", onScroll);
     };
   }, []);
-  // Grouping and ordering change no scroll position, so they save on their own.
-  useEffect(() => saveView(), [group, order]);
+  // Grouping, ordering and the author filter change no scroll position, so they save on their own.
+  useEffect(() => saveView(), [group, order, author]);
 
   const zoomAt = useCallback(
     (factor: number, clientX?: number) => {
@@ -161,8 +165,8 @@ function Board({ snap, stream, refresh, loadError, onRefresh }: { snap: Snapshot
     return () => window.removeEventListener("keydown", listener);
   }, []);
 
-  const selectedRow = rows.find((r) => r.pr.number === selected);
-  const runPr = run ? rows.find((r) => r.pr.number === run.pr)?.pr : undefined;
+  const selectedRow = visible.find((r) => r.pr.number === selected);
+  const runPr = run ? visible.find((r) => r.pr.number === run.pr)?.pr : undefined;
   const runSpan = runPr?.spans.find((s) => s.start === run?.spanStart);
   return (
     <SnapshotContext.Provider value={snap}>
@@ -177,8 +181,10 @@ function Board({ snap, stream, refresh, loadError, onRefresh }: { snap: Snapshot
         fresh={fresh}
         group={group}
         order={order}
+        author={author}
         onGroup={setGroup}
         onOrder={setOrder}
+        onAuthor={setAuthor}
         onZoom={zoomAt}
         onNow={toNow}
         onJump={jump}

@@ -260,6 +260,7 @@ export interface GqlPr {
   number: number;
   title: string;
   url: string;
+  author: { login: string } | null;
   state: "OPEN" | "MERGED" | "CLOSED";
   isDraft: boolean;
   createdAt: string;
@@ -281,6 +282,7 @@ export interface GqlPr {
 
 const PR_FIELDS = `
   number title url state isDraft createdAt mergedAt headRefName baseRefName
+  author { login }
   additions deletions changedFiles mergeStateStatus
   mergeCommit { oid }
   statusCheckRollup { state }

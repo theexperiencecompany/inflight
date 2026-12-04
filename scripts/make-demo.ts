@@ -102,6 +102,7 @@ function pr(spec: PrSpec): Pr {
     number: src.number,
     title: src.title,
     url: src.url,
+    author: "aryanranderiya",
     branch: `demo/${src.number}`,
     base: "master",
     state: spec.state ?? "open",

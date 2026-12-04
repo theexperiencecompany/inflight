@@ -520,12 +520,23 @@ function conversationGroups(rows: Row[], order: OrderBy): Group[] {
       session,
     };
   });
-  return groups.sort(
-    (a, b) =>
+  /** Where a conversation sits in the chosen order: its furthest-along, latest, newest or highest-numbered PR. */
+  const rank = (list: Row[]): number => {
+    if (order === "merge") return Math.min(...list.map((r) => PIPELINE.get(sectionOf(r))!));
+    if (order === "activity") return Math.max(...list.map(lastActivity));
+    if (order === "created") return Math.max(...list.map((r) => ms(r.pr.createdAt)));
+    return Math.max(...list.map((r) => r.pr.number));
+  };
+  return groups.sort((a, b) => {
+    const aNone = a.key === "none";
+    const bNone = b.key === "none";
+    if (aNone !== bNone) return Number(aNone) - Number(bNone);
+    return (
+      (order === "merge" ? rank(a.rows) - rank(b.rows) : rank(b.rows) - rank(a.rows)) ||
       Number(b.session?.state === "running") - Number(a.session?.state === "running") ||
-      Number(a.key === "none") - Number(b.key === "none") ||
-      b.rows.length - a.rows.length,
-  );
+      b.rows.length - a.rows.length
+    );
+  });
 }
 
 /** Group and order the board the way Linear's display options do; finished work always folds at the bottom. */
@@ -636,6 +647,8 @@ const FIT_MARGIN = 0.02;
 /** The time range the board opens on: from the oldest work still in progress to the last expected live time. */
 export function fitWindow(rows: Row[], now: number): { from: number; to: number } {
   const active = rows.filter((r) => !isHistory(r));
+  // An empty filter is a valid board: show a readable slice of now instead of an infinite range.
+  if (!active.length) return { from: now - FIT_MIN_PAST, to: now + FIT_MIN_FUTURE };
   const starts = active.map((r) => Math.min(ms(r.pr.createdAt), ...r.pr.spans.map((s) => ms(s.start))));
   const ends = active.flatMap((r) => r.forecast.segments.map((s) => s.end));
   const from = Math.max(now - FIT_MAX_PAST, Math.min(now - FIT_MIN_PAST, ...starts));

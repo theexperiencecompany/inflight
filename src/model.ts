@@ -101,6 +101,8 @@ export interface Pr {
   number: number;
   title: string;
   url: string;
+  /** GitHub login of the PR's author, so the board can default to one person's work. */
+  author: string;
   branch: string;
   base: string;
   state: "open" | "merged" | "closed";
