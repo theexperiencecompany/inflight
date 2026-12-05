@@ -165,16 +165,20 @@ function buildPr(
       (g.mergedAt ? (pushes.find((r) => r.created_at >= g.mergedAt!) ?? null) : null);
     // Master cancels a run a newer push supersedes; the newer run builds this commit too and is the one that ships it.
     master = own?.conclusion === "cancelled" ? (pushes.find((r) => r.created_at > own.created_at && r.conclusion !== "cancelled") ?? own) : own;
-    if (own && master && own !== master)
-      spans.push({
-        kind: "verify",
-        start: own.run_started_at,
-        end: runEnd(own, jobs(own)),
-        outcome: "cancelled",
-        label: "Master build",
-        url: own.html_url,
-        lanes: lanes(jobs(own)),
-      });
+    // A failed deploy leaves the commit on master, so the first later run that deploys green ships it.
+    const failed = master !== null && deployWindow(jobs(master))?.outcome === "failure" ? master : null;
+    if (failed) master = pushes.find((r) => r.created_at > failed.created_at && deployWindow(jobs(r))?.outcome === "success") ?? failed;
+    for (const superseded of [own, failed])
+      if (superseded && master && superseded !== master)
+        spans.push({
+          kind: "verify",
+          start: superseded.run_started_at,
+          end: runEnd(superseded, jobs(superseded)),
+          outcome: outcome(superseded.status, superseded.conclusion),
+          label: "Master build",
+          url: superseded.html_url,
+          lanes: lanes(jobs(superseded)),
+        });
     if (master) {
       const mj = jobs(master);
       const deploy = deployWindow(mj);
@@ -276,9 +280,11 @@ function linkShipping(built: Built[]): void {
   }
 }
 
+/** A stack is open work: a merged or closed PR is never a member, so a landed parent or dead child drops out. */
 function linkStacks(prs: Pr[]): void {
-  const byBranch = new Map(prs.map((p) => [p.branch, p]));
-  for (const p of prs) {
+  const open = prs.filter((p) => p.state === "open");
+  const byBranch = new Map(open.map((p) => [p.branch, p]));
+  for (const p of open) {
     if (p.base === "master") continue;
     const parent = byBranch.get(p.base);
     if (!parent) continue;

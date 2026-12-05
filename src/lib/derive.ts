@@ -233,7 +233,10 @@ function statusOf(pr: Pr, sessions: Session[], f: Forecast, now: number, parent:
         next: eta,
         tone: "ship",
       };
-    if (pr.shippedBy?.outcome === "failure") return { kind: "failed", text: "Master run failed", fact: null, next: "fix master", tone: "danger" };
+    if (pr.shippedBy?.outcome === "failure") {
+      const failed = failedLanes(deploy?.outcome === "failure" ? deploy : lastSpanOf(pr, ["verify"])).at(-1);
+      return { kind: "failed", text: "Master run failed", fact: failed ? `${shortJob(failed)} failed` : null, next: "fix master", tone: "danger" };
+    }
     return { kind: "merged", text: "Merged", fact: "nothing to deploy", next: null, tone: "muted" };
   }
   if (pr.queue || live?.kind === "queue") {
