@@ -1,3 +1,4 @@
+import type { AuthorFilter } from "./author.ts";
 import type { GroupBy, OrderBy } from "./derive.ts";
 
 /** How the board was last laid out in this browser, so a reload opens where it was left. */
@@ -8,6 +9,8 @@ export interface ViewPrefs {
   scrollTop: number;
   group: GroupBy;
   order: OrderBy;
+  /** Saved by newer builds; an older view without it opens on "mine". */
+  author?: AuthorFilter;
 }
 
 const KEY = "inflight:view:v1";

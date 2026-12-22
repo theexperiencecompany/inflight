@@ -1,30 +1,15 @@
 import { calibration, errorBand, samples } from "../src/lib/backtest.ts";
 import { agentOnBranch } from "../src/lib/tools.ts";
 import { type EstimateLog, track } from "./accuracy.ts";
-import type { Lane, LocalBranch, Marker, NeedsYou, Outcome, Pr, Registry, Session, Snapshot, Span, StageMedians, WorkflowJob } from "../src/model.ts";
+import { batchRun, heldBy, orderQueue, queueEntry, queueEvents } from "./gitea-mq.ts";
+import { DEPLOY_JOB, deployWindow, type MasterRun, masterRuns, outcome, shippingRun } from "./master.ts";
+import type { Lane, LocalBranch, Marker, NeedsYou, Pr, Registry, Session, Snapshot, Span, StageMedians, WorkflowJob } from "../src/model.ts";
 import type { GhJob, GhRun, GqlPr } from "./github.ts";
 import type { LocalEvent } from "./sessions.ts";
+import { REPO } from "./repo.ts";
 
-export const REPO = "theexperiencecompany/gaia";
+export { REPO };
 const QUEUE_BRANCH = /^gh-readonly-queue\/master\/pr-(\d+)-([0-9a-f]{40})$/;
-const DEPLOY_JOB = /trigger-deploy \/ deploy$|^deploy-web/;
-
-/**
- * A master run's deploy as one stretch: from the first deploy job's start to the last one's end, across web on
- * Cloudflare and the backend on Swarm. Skipped jobs never deployed anything and are left out; null when none ran.
- */
-export function deployWindow(jobs: GhJob[]): { start: string; end: string | null; outcome: Outcome; jobs: GhJob[] } | null {
-  const ran = jobs.filter((j) => DEPLOY_JOB.test(j.name) && j.started_at && j.conclusion !== "skipped");
-  if (!ran.length) return null;
-  const outcomes = ran.map((j) => outcome(j.status, j.conclusion));
-  const done = ran.every((j) => j.completed_at);
-  return {
-    start: ran.map((j) => j.started_at!).sort()[0],
-    end: done ? ran.map((j) => j.completed_at!).sort().at(-1)! : null,
-    outcome: outcomes.includes("failure") ? "failure" : outcomes.includes("running") || outcomes.includes("queued") ? "running" : outcomes.includes("cancelled") ? "cancelled" : "success",
-    jobs: ran,
-  };
-}
 const RELEASE_BRANCH_PREFIX = "release-please--";
 
 /** Everything GitHub contributes to a snapshot, collected on the server. */
@@ -49,14 +34,6 @@ export interface LocalData {
   prsBySession: Record<string, number[]>;
   localEvents: LocalEvent[];
   branches: Record<string, LocalBranch>;
-}
-
-export function outcome(status: string, conclusion: string | null): Outcome {
-  if (status === "queued" || status === "waiting" || status === "pending") return "queued";
-  if (status !== "completed") return "running";
-  if (conclusion === "success") return "success";
-  if (conclusion === "cancelled" || conclusion === "skipped") return "cancelled";
-  return "failure";
 }
 
 function lanes(jobs: GhJob[]): Lane[] {
@@ -96,7 +73,7 @@ function runSpan(kind: Span["kind"], run: GhRun, jobs: GhJob[], label: string): 
 
 interface Built {
   pr: Pr;
-  master: GhRun | null;
+  ship: MasterRun | null;
 }
 
 function buildPr(
@@ -105,13 +82,15 @@ function buildPr(
   jobsByRun: Record<number, GhJob[]>,
   groupHeadToPr: Map<string, number>,
   sessions: LocalData,
+  masters: MasterRun[],
+  windowStart: string,
 ): Built {
   const spans: Span[] = [];
   const markers: Marker[] = [{ kind: "opened", at: g.createdAt, label: "PR opened", ok: true }];
   const jobs = (r: GhRun) => jobsByRun[r.id] ?? [];
 
   const prRuns = runs
-    .filter((r) => r.event === "pull_request" && r.head_branch === g.headRefName)
+    .filter((r) => r.event === "pull_request" && r.head_branch === g.headRefName && r.created_at >= g.createdAt)
     .sort((a, b) => a.created_at.localeCompare(b.created_at));
   for (const r of prRuns) {
     markers.push({ kind: "push", at: r.created_at, label: `pushed ${r.head_sha.slice(0, 7)}`, ok: true });
@@ -127,6 +106,14 @@ function buildPr(
     const behind = groupHeadToPr.get(base);
     if (behind) span.behindPr = behind;
     spans.push(span);
+  }
+  const batch = batchRun(g, runs);
+  if (batch?.run) spans.push(runSpan("queue", batch.run, jobs(batch.run), `Merge queue, batch ${batch.batch}`));
+  for (const e of queueEvents(g)) {
+    markers.push({ kind: e.kind, at: e.at, label: e.label, ok: e.kind === "enqueued" });
+    const failed = e.sha && runs.find((r) => r.head_sha === e.sha);
+    // The queue cancels the rest of a batch at its first failure, so the run it failed in reads as cancelled.
+    if (failed && failed.id !== batch?.run?.id) spans.push({ ...runSpan("queue", failed, jobs(failed), "Merge queue"), outcome: "failure" });
   }
 
   for (const t of g.timelineItems.nodes) {
@@ -147,63 +134,67 @@ function buildPr(
       spans.push({ kind: "ready", start: green.end!, end: at, outcome: "success", label: "Ready, not queued" });
     previousEnqueue = at;
   }
-  const inQueue = g.mergeQueueEntry !== null;
+  // An outdated thread points at code that is gone; only live, unresolved ones ask anything of anyone.
+  const unresolved = g.reviewThreads.nodes.filter((t) => !t.isResolved && !t.isOutdated).length;
+  const queue = g.mergeQueueEntry
+    ? { position: g.mergeQueueEntry.position, state: g.mergeQueueEntry.state, etaSeconds: g.mergeQueueEntry.estimatedTimeToMerge }
+    : queueEntry(g, runs);
+  const held = queue ? null : heldBy(g);
   const lastGreen = greenChecks.at(-1);
   const lastCi = [...spans.filter((s) => s.kind === "checks" || s.kind === "queue")].sort((a, b) => a.start.localeCompare(b.start)).at(-1);
+  const ejectedAt = markers.flatMap((m) => (m.kind === "ejected" ? [m.at] : [])).sort().at(-1) ?? "";
+  // The queue turns away a PR with open threads or a conflict, so neither is ready however green its checks are.
   const waitingToQueue =
-    g.state === "OPEN" && !g.isDraft && !inQueue && lastGreen !== undefined && lastCi === lastGreen && lastGreen.end! > previousEnqueue;
+    g.state === "OPEN" &&
+    !g.isDraft &&
+    !queue &&
+    !held &&
+    !unresolved &&
+    g.mergeStateStatus !== "DIRTY" &&
+    lastGreen !== undefined &&
+    lastCi === lastGreen &&
+    lastGreen.end! > ejectedAt;
   if (waitingToQueue)
-    spans.push({ kind: "ready", start: lastGreen.end!, end: null, outcome: "running", label: "Ready, not queued" });
+    spans.push({ kind: "ready", start: lastGreen.end! > previousEnqueue ? lastGreen.end! : previousEnqueue, end: null, outcome: "running", label: "Ready, not queued" });
 
-  let master: GhRun | null = null;
-  if (g.mergeCommit && g.state === "MERGED") {
-    // The merge queue lands several PRs in one push and master builds only the newest commit, so a PR without a run
-    // of its own ships in the first master run that started at or after it merged.
-    const pushes = runs.filter((r) => r.event === "push" && r.head_branch === "master").sort((a, b) => a.created_at.localeCompare(b.created_at));
-    const own =
-      pushes.find((r) => r.head_sha === g.mergeCommit!.oid) ??
-      (g.mergedAt ? (pushes.find((r) => r.created_at >= g.mergedAt!) ?? null) : null);
-    // Master cancels a run a newer push supersedes; the newer run builds this commit too and is the one that ships it.
-    master = own?.conclusion === "cancelled" ? (pushes.find((r) => r.created_at > own.created_at && r.conclusion !== "cancelled") ?? own) : own;
-    // A failed deploy leaves the commit on master, so the first later run that deploys green ships it.
-    const failed = master !== null && deployWindow(jobs(master))?.outcome === "failure" ? master : null;
-    if (failed) master = pushes.find((r) => r.created_at > failed.created_at && deployWindow(jobs(r))?.outcome === "success") ?? failed;
-    for (const superseded of [own, failed])
-      if (superseded && master && superseded !== master)
-        spans.push({
-          kind: "verify",
-          start: superseded.run_started_at,
-          end: runEnd(superseded, jobs(superseded)),
-          outcome: outcome(superseded.status, superseded.conclusion),
-          label: "Master build",
-          url: superseded.html_url,
-          lanes: lanes(jobs(superseded)),
-        });
-    if (master) {
-      const mj = jobs(master);
-      const deploy = deployWindow(mj);
-      const verifyEnd = deploy?.start ?? runEnd(master, mj);
+  const shipping = g.mergeCommit && g.state === "MERGED" ? shippingRun(masters, g.mergeCommit.oid, g.mergedAt, windowStart) : null;
+  for (const { run, verdict } of shipping?.tried ?? [])
+    spans.push({
+      kind: "verify",
+      start: run.run_started_at,
+      end: runEnd(run, jobs(run)),
+      outcome: verdict,
+      label: "Master build",
+      url: run.html_url,
+      lanes: lanes(jobs(run)),
+    });
+  if (shipping) {
+    const { run, verdict } = shipping.ship;
+    const mj = jobs(run);
+    const deploy = deployWindow(mj);
+    spans.push({
+      kind: "verify",
+      start: run.run_started_at,
+      end: deploy?.start ?? runEnd(run, mj),
+      outcome: verdict === "failure" && deploy?.outcome !== "failure" ? "failure" : deploy ? "success" : outcome(run.status, run.conclusion),
+      label: "Master build",
+      url: run.html_url,
+      lanes: lanes(mj.filter((j) => !DEPLOY_JOB.test(j.name))),
+    });
+    if (deploy) {
+      // Web can be done while the backend's images still build, and its deploy is not listed until they are: the
+      // deploy is over when the run is.
+      const going = run.status !== "completed" && deploy.outcome !== "failure";
       spans.push({
-        kind: "verify",
-        start: master.run_started_at,
-        end: verifyEnd,
-        outcome: deploy ? "success" : outcome(master.status, master.conclusion),
-        label: "Master build",
-        url: master.html_url,
-        lanes: lanes(mj.filter((j) => !DEPLOY_JOB.test(j.name))),
+        kind: "deploy",
+        start: deploy.start,
+        end: going ? null : deploy.end,
+        outcome: going ? "running" : deploy.outcome,
+        label: "Deploy",
+        url: run.html_url,
+        lanes: lanes(deploy.jobs),
       });
-      if (deploy) {
-        spans.push({
-          kind: "deploy",
-          start: deploy.start,
-          end: deploy.end,
-          outcome: deploy.outcome,
-          label: "Deploy",
-          url: master.html_url,
-          lanes: lanes(deploy.jobs),
-        });
-        if (deploy.end && deploy.outcome === "success") markers.push({ kind: "deployed", at: deploy.end, label: "live in production", ok: true });
-      }
+      if (verdict === "success" && deploy.end) markers.push({ kind: "deployed", at: deploy.end, label: "live in production", ok: true });
     }
   }
 
@@ -223,8 +214,6 @@ function buildPr(
       });
   }
 
-  // An outdated thread points at code that is gone; only live, unresolved ones ask anything of anyone.
-  const unresolved = g.reviewThreads.nodes.filter((t) => !t.isResolved && !t.isOutdated).length;
   const needsYou: NeedsYou[] = [];
   const open = g.state === "OPEN" && !g.isDraft;
   const onPr = new Set(sessionIds);
@@ -242,6 +231,7 @@ function buildPr(
       number: g.number,
       title: g.title,
       url: g.url,
+      author: g.author?.login ?? "",
       branch: g.headRefName,
       base: g.baseRefName,
       state: g.state === "MERGED" ? "merged" : g.state === "CLOSED" ? "closed" : "open",
@@ -255,9 +245,8 @@ function buildPr(
       stackChildren: [],
       mergeState: g.mergeStateStatus,
       unresolvedThreads: unresolved,
-      queue: g.mergeQueueEntry
-        ? { position: g.mergeQueueEntry.position, state: g.mergeQueueEntry.state, etaSeconds: g.mergeQueueEntry.estimatedTimeToMerge }
-        : null,
+      queue,
+      queueHeld: held,
       spans: spans.sort((a, b) => a.start.localeCompare(b.start)),
       markers: markers.sort((a, b) => a.at.localeCompare(b.at)),
       sessionIds,
@@ -265,18 +254,17 @@ function buildPr(
       shippedBy: null,
       local: null,
     },
-    master,
+    ship: shipping?.ship ?? null,
   };
 }
 
 /** Which PRs each master run shipped together; buildPr already chose the run that ships each one. */
 function linkShipping(built: Built[]): void {
-  const shipper = new Map(built.flatMap((b) => (b.master ? [[b.pr.number, b.master] as const] : [])));
   for (const b of built) {
-    const ship = shipper.get(b.pr.number);
-    if (!ship) continue;
-    const withPrs = [...shipper].flatMap(([n, r]) => (r.id === ship.id && n !== b.pr.number ? [n] : []));
-    b.pr.shippedBy = { runId: ship.id, sha: ship.head_sha, url: ship.html_url, withPrs, outcome: outcome(ship.status, ship.conclusion) };
+    if (!b.ship) continue;
+    const { run, verdict } = b.ship;
+    const withPrs = built.flatMap((o) => (o !== b && o.ship?.run.id === run.id ? [o.pr.number] : []));
+    b.pr.shippedBy = { runId: run.id, sha: run.head_sha, url: run.html_url, withPrs, outcome: verdict };
   }
 }
 
@@ -319,27 +307,43 @@ function dropMergedQueueParents(prs: Pr[]): void {
     }
 }
 
+/** Nothing from the Mac in this long means it is asleep or offline, and so are the agents on it. */
+const LOCAL_GONE_MS = 5 * 60_000;
+
+/** The Mac's last report, without claiming its agents are still at work once it has gone quiet. */
+function onlyCurrent(local: LocalData, now: number): LocalData {
+  if (now - Date.parse(local.collectedAt) < LOCAL_GONE_MS) return local;
+  return {
+    ...local,
+    sessions: local.sessions.map((s) => (s.state === "running" ? { ...s, state: "idle" } : s)),
+    branches: Object.fromEntries(Object.entries(local.branches).map(([b, v]) => [b, { ...v, agentCommands: [] }])),
+  };
+}
+
 /** One snapshot from the two halves: GitHub's runs and PRs, and this Mac's agents and worktrees. */
-export function assemble(gh: GithubData, local: LocalData, githubError: string | null, log: EstimateLog | null): Snapshot {
+export function assemble(gh: GithubData, reported: LocalData, githubError: string | null, log: EstimateLog | null): Snapshot {
   const since = new Date(gh.sinceMs).toISOString();
   const groupHeadToPr = new Map<string, number>();
   for (const r of gh.runs) {
     const m = QUEUE_BRANCH.exec(r.head_branch);
     if (m) groupHeadToPr.set(r.head_sha, Number(m[1]));
   }
-  const built = gh.gql.map((g) => buildPr(g, gh.runs, gh.jobsByRun, groupHeadToPr, local));
+  const now = Date.now();
+  const local = onlyCurrent(reported, now);
+  const masters = masterRuns(gh.runs, gh.jobsByRun, gh.workflow);
+  const built = gh.gql.map((g) => buildPr(g, gh.runs, gh.jobsByRun, groupHeadToPr, local, masters, since));
   linkShipping(built);
   const prs = built.flatMap(({ pr: p }) =>
     !p.branch.startsWith(RELEASE_BRANCH_PREFIX) && (p.spans.length > 0 || p.markers.some((m) => m.at >= since) || p.sessionIds.length > 0) ? [p] : [],
   );
   linkStacks(prs);
+  orderQueue(prs);
   for (const p of prs) if (p.state === "open") p.local = local.branches[p.branch] ?? null;
   dropMergedQueueParents(prs);
   const linked = new Set(prs.flatMap((p) => p.sessionIds));
   const durations = jobDurations(prs);
   const replay = samples({ prs, workflow: gh.workflow, jobDurations: durations });
   const etaFactor = calibration(replay);
-  const now = Date.now();
   const snap: Snapshot = {
     generatedAt: new Date(now).toISOString(),
     windowStart: since,

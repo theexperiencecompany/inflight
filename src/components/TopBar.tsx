@@ -1,6 +1,7 @@
 import { Button, Dropdown, Label, Popover, Tooltip } from "@heroui/react";
-import { AlertCircleIcon, MinusSignIcon, PlusSignIcon, Globe02Icon, SlidersHorizontalIcon } from "@theexperiencecompany/gaia-icons/solid-rounded";
+import { AlertCircleIcon, MinusSignIcon, PlusSignIcon, Globe02Icon, SlidersHorizontalIcon, UserAccountIcon } from "@theexperiencecompany/gaia-icons/solid-rounded";
 import type { Key } from "react";
+import { AUTHOR_LABEL, type AuthorFilter, VIEWER_LOGIN } from "../lib/author.ts";
 import { GROUP_LABEL, type GroupBy, ORDER_LABEL, type OrderBy, type Summary } from "../lib/derive.ts";
 import type { Freshness } from "../lib/freshness.ts";
 import type { TimeSplit } from "../lib/time-split.ts";
@@ -27,8 +28,10 @@ interface Props {
   fresh: Freshness;
   group: GroupBy;
   order: OrderBy;
+  author: AuthorFilter;
   onGroup: (g: GroupBy) => void;
   onOrder: (o: OrderBy) => void;
+  onAuthor: (a: AuthorFilter) => void;
   onZoom: (factor: number) => void;
   onNow: () => void;
   onJump: (pr: number) => void;
@@ -63,7 +66,7 @@ function Choice<T extends string>({ label, value, options, onChange }: { label: 
   );
 }
 
-export function TopBar({ summary, now, wall, refresh, registry, split, accuracy, fresh, group, order, onGroup, onOrder, onZoom, onNow, onJump, onRefresh }: Props) {
+export function TopBar({ summary, now, wall, refresh, registry, split, accuracy, fresh, group, order, author, onGroup, onOrder, onAuthor, onZoom, onNow, onJump, onRefresh }: Props) {
   const { ready, failing, review } = summary.needYou;
   const needs = ready + failing + review;
   const parts = [ready && `${ready} to queue`, failing && `${failing} failing, nobody fixing`, review && `${review} in review`].filter(Boolean);
@@ -124,6 +127,29 @@ export function TopBar({ summary, now, wall, refresh, registry, split, accuracy,
       <TimeSplitChip split={split} />
 
       <div className="tb-controls">
+        <Dropdown>
+          <Button size="sm" variant="tertiary" aria-label="Author filter">
+            <UserAccountIcon size={15} />
+            {author === "mine" ? "Mine" : "Everyone"}
+          </Button>
+          <Dropdown.Popover placement="bottom end">
+            <Dropdown.Menu
+              aria-label="Author filter"
+              selectionMode="single"
+              selectedKeys={new Set([author])}
+              onAction={(key: Key) => onAuthor(String(key) as AuthorFilter)}
+            >
+              <Dropdown.Item key="mine" id="mine" textValue={AUTHOR_LABEL.mine}>
+                Only mine ({VIEWER_LOGIN})
+                <Dropdown.ItemIndicator />
+              </Dropdown.Item>
+              <Dropdown.Item key="all" id="all" textValue={AUTHOR_LABEL.all}>
+                Everyone
+                <Dropdown.ItemIndicator />
+              </Dropdown.Item>
+            </Dropdown.Menu>
+          </Dropdown.Popover>
+        </Dropdown>
         <Popover>
           <Button size="sm" variant="tertiary">
             <SlidersHorizontalIcon size={15} />

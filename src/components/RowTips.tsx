@@ -81,7 +81,7 @@ export function AgentTip({ session, pr, now }: { session: Session; pr: Pr; now: 
       state={here ? "working now" : session.state === "running" ? "on another branch" : `idle since ${formatClock(ms(session.end))}`}
       lead={
         here
-          ? `A ${TOOL_NAME[session.tool]} session with this PR's branch checked out, working right now.`
+          ? `A ${TOOL_NAME[session.tool]} session working on this PR's branch right now, itself or through a subagent.`
           : `A ${TOOL_NAME[session.tool]} session that worked on this branch earlier and is not on it now.`
       }
       facts={facts}
@@ -105,7 +105,7 @@ export function EjectedTip({ pr }: { pr: Pr }) {
     <Tip
       title={`Ejected ${ejections.length}×`}
       tone="var(--danger)"
-      lead="The merge queue tested this PR on top of master and the entries ahead, the run failed, and GitHub took it out of the queue."
+      lead="The merge queue tested this PR on top of master and the entries ahead, the run failed, and the queue took it out."
       list={ejections.map((m) => (
         <div key={m.at}>
           <span className="num">{formatClock(ms(m.at))}</span> <span className="tip-dim">{m.label}</span>

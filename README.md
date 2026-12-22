@@ -22,13 +22,15 @@ Click a run on the rail for its job graph, with the longest chain highlighted:
 
 ### The board
 
-- **Sections by where a PR is**: Shipping, Merge queue, Ready not queued, Checks running, Failing, In review, Agents working, Drafts, then Shipped and Quiet folded at the bottom. Group by stage, by agent conversation, or not at all; order by merge status, last activity, created, or number (Display menu).
+- **Sections by where a PR is**: Shipping, Merge queue, Ready not queued, Checks running, Failing, In review, Agents working, Drafts, then Shipped and Quiet folded at the bottom. Group by stage, by agent conversation, or not at all; order by merge status, last activity, created, or number (Display menu). Conversation groups sort by the same order, so the conversation holding a merge-queue PR comes first.
+- **Mine by default**: the board opens on `aryanranderiya`'s PRs; the author filter next to Display switches to everyone, and the choice is remembered.
 - **Stages on the rail**, each in its own colour: checks (grey), green and waiting to be queued (green), merge queue (indigo), master build (turquoise), deploy and live in production (blue), failures (red), runs a newer push cancelled (outline), local checks (warm grey, under the bar); merged is violet. A merge-queue entry with nothing building it gets a faint bar for the wait ("waiting · 8m").
 - **Forecasts as dashes** from now to when the PR should be live: "merges in 8m", then "build + deploy 25m", adding up to the "live in 33m" after them. A stage already slower than 9 in 10 recent runs turns amber; red is only for failures. Anything still in progress (a run, a deploy, a queue entry waiting for its build) is one pill: solid up to now for the time it has taken, then a [Dither Kit](https://tripwire.sh/dither-kit) gradient thinning toward where it should end, so elapsed and remaining read as one thing.
 - **Markers** for opened, added to and ejected from the queue, merged, and deployed; globes on the time axis for each production deploy. Only now and the day boundary run down the board as lines.
 - **Stacks** drawn as a thin line in the stack's colour joining the PR icons, numbered bottom first; a PR higher up says it lands with its stack.
 - **Agents**: the session on each PR (tool icon and tab title), a shimmering title when an agent is on the branch right now, and where a linked agent is otherwise (idle, waiting for you, on another branch). An agent counts as on a branch when its session runs on that branch, or when a command it started (a test stack, a CI watch) is still running in the branch's worktree, which catches background agents whose transcripts go quiet during a long command.
-- **Shipped rows** stay compact; hovering the title shows the state and every agent that worked on it. A PR whose master run was cancelled by a newer push reads as shipped by the run that deployed it.
+- **Shipped rows** stay compact; hovering the title shows the state and every agent that worked on it. A PR whose master run failed or was replaced by a newer push reads as shipped by the first later run that deployed everything, since master builds from the last commit that fully shipped (`collector/master.ts`). Until one does it says what broke, or "Partly live" when only web went out.
+- **The merge queue** is gaia's own, [gitea-mq](https://github.com/theexperiencecompany/gitea-mq): the `merge-queue` label, its check on the PR, its `gitea-mq/batch/N` runs and its ejection comments are read into the same queue states as GitHub's (`collector/gitea-mq.ts`).
 
 ### Every mark explains itself
 
@@ -73,7 +75,7 @@ Mac uploader ── POST /api/local every 10s ──▶  Vite dev server + live 
 ```
 
 - **Server** (`collector/live-plugin.ts`, attached to `vp preview` serving the production build, and to `vp dev` while developing): job and run webhooks patch the board at once; PR, queue and review events trigger a debounced re-read; a five-minute poll catches anything missed. Clients hear about changes at most once a second, with a heartbeat so the board can tell a quiet stream from a dead one. State (GitHub data, the Mac's data, the estimate log) is saved to disk atomically so a restart picks up where it left off.
-- **Mac uploader** (`collector/push.ts`): reads Conductor's database, Claude Code transcripts (subagents included), OpenCode's database, each open PR's worktree (unpushed and uncommitted changes, behind master, conflicts with master) and agent commands running in those worktrees, and posts them to the server.
+- **Mac uploader** (`collector/push.ts`): reads Conductor's database, Claude Code transcripts (subagents included), OpenCode's database, each open PR's worktree (unpushed and uncommitted changes, behind master, conflicts with master) and agent commands running in those worktrees, and posts them to the server. Agent status goes out every 10 seconds, reads only what agents appended to their transcripts, and never waits for git, whose answers follow as each worktree is read.
 - **Home server**: `deploy/systemd/` runs the board (it builds on every start, then serves the bundle), the tunnel and Caddy as user services (`deploy/install.sh`; root steps in `deploy/root.sh`). Caddy serves `https://inflight.aryanranderiya.com:5199` with a Cloudflare DNS certificate on the tailnet only, via `tailscale serve --tcp`; it is on :5199 because the box's tailnet :443 already belongs to Rex.
 - **Mac**: `deploy/launchd/com.inflight.push.plist` keeps the uploader running; fill in `__NODE__`, `__HOME__` and `__SERVER__`, copy it to `~/Library/LaunchAgents/` and `launchctl load` it.
 
@@ -84,7 +86,8 @@ Mac uploader ── POST /api/local every 10s ──▶  Vite dev server + live 
 | `INFLIGHT_WEBHOOK_SECRET` | server, tunnel | HMAC secret GitHub signs webhooks with |
 | `INFLIGHT_WEBHOOK_PORT` | server, tunnel | webhook listener port (default 5198) |
 | `INFLIGHT_STATE` | server | saved state file (default `~/.cache/inflight/state.json`) |
-| `GITHUB_TOKEN` | server, CLI | GitHub token; defaults to `gh auth token` |
+| `GITHUB_TOKENS` | server, CLI | comma- or space-separated GitHub tokens, rotated per request so N tokens give N budgets (recommended) |
+| `GITHUB_TOKEN` | server, CLI | single GitHub token, used when `GITHUB_TOKENS` is unset; defaults to `gh auth token` |
 | `CLOUDFLARED` | tunnel | path to `cloudflared` |
 | `INFLIGHT_SERVER` | uploader | the board's URL |
 | `INFLIGHT_PUSH_MS` | uploader | upload interval (default 10s) |
@@ -99,6 +102,7 @@ pnpm install
 pnpm dev            # the live board, reading GitHub and webhooks
 pnpm push           # in another terminal: post this Mac's agents and worktrees to it
 pnpm collect        # or: write a one-off public/snapshot.json
+pnpm test           # what counts as shipped, queued, and an agent at work
 ```
 
 ## Dither Kit

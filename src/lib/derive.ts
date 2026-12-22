@@ -217,6 +217,12 @@ function statusOf(pr: Pr, sessions: Session[], f: Forecast, now: number, parent:
   if (pr.state === "closed") return { kind: "closed", text: "Closed", fact: null, next: null, tone: "muted" };
   if (pr.state === "merged") {
     const deploy = lastSpanOf(pr, ["deploy"]);
+    if (pr.shippedBy?.outcome === "failure" || deploy?.outcome === "failure") {
+      const failed = failedLanes(deploy?.outcome === "failure" ? deploy : lastSpanOf(pr, ["verify"])).at(-1);
+      // Web and the backend deploy on their own, so one can be live while the other never went out.
+      const text = deploy?.outcome === "success" ? "Partly live" : "Master run failed";
+      return { kind: "failed", text, fact: failed ? `${shortJob(failed)} failed` : null, next: "fix master", tone: "danger" };
+    }
     if (deploy?.outcome === "success" && deploy.end)
       return { kind: "live", text: "Live", fact: formatClock(ms(deploy.end)), next: null, tone: "ship" };
     if (live?.kind === "deploy") return { kind: "deploying", text: "Deploying", fact: eta, next: eta, tone: "ship" };
@@ -233,11 +239,9 @@ function statusOf(pr: Pr, sessions: Session[], f: Forecast, now: number, parent:
         next: eta,
         tone: "ship",
       };
-    if (pr.shippedBy?.outcome === "failure") {
-      const failed = failedLanes(deploy?.outcome === "failure" ? deploy : lastSpanOf(pr, ["verify"])).at(-1);
-      return { kind: "failed", text: "Master run failed", fact: failed ? `${shortJob(failed)} failed` : null, next: "fix master", tone: "danger" };
-    }
-    return { kind: "merged", text: "Merged", fact: "nothing to deploy", next: null, tone: "muted" };
+    // Merged before the window: its master run is not loaded, so whether it deployed is not known here.
+    const fact = pr.shippedBy ? "nothing to deploy" : pr.mergedAt ? `${since(pr.mergedAt)} ago` : null;
+    return { kind: "merged", text: "Merged", fact, next: null, tone: "muted" };
   }
   if (pr.queue || live?.kind === "queue") {
     const pos = pr.queue?.position;
@@ -285,6 +289,16 @@ function statusOf(pr: Pr, sessions: Session[], f: Forecast, now: number, parent:
       tone: agentOn ? "neutral" : "danger",
     };
   }
+  // Out of the queue with nothing pushed or added since: green checks from before do not make it ready again.
+  const ejected = pr.markers.findLast((m) => m.kind === "ejected" || m.kind === "enqueued" || (m.kind === "push" && m.ok));
+  if (ejected?.kind === "ejected")
+    return {
+      kind: "ejected",
+      text: "Ejected",
+      fact: ejected.label.replace(/^ejected: /, ""),
+      next: agentOn ? "agent fixing" : "needs a fix",
+      tone: agentOn ? "neutral" : "danger",
+    };
   if (pr.isDraft && lastCi?.outcome === "success")
     return { kind: "draft", text: "Draft", fact: "checks green, still a draft", next: agentOn ? "agent working" : "mark ready", tone: "neutral" };
   if (pr.needsYou.includes("ready-to-merge")) {
@@ -300,10 +314,20 @@ function statusOf(pr: Pr, sessions: Session[], f: Forecast, now: number, parent:
       tone: "ready",
     };
   }
+  if (!pr.isDraft && pr.mergeState === "DIRTY" && lastCi?.outcome === "success")
+    return {
+      kind: "failed",
+      text: "Conflicts",
+      fact: "conflicts with master",
+      next: agentOn ? "agent fixing" : "merge master into it",
+      tone: agentOn ? "neutral" : "danger",
+    };
   if (pr.needsYou.includes("review-threads")) {
     const n = pr.unresolvedThreads;
     return { kind: "threads", text: "In review", fact: `${n} open ${n === 1 ? "thread" : "threads"}`, next: "resolve threads", tone: "attention" };
   }
+  if (pr.queueHeld && lastCi?.outcome === "success")
+    return { kind: "queued", text: "Held by the queue", fact: pr.queueHeld, next: null, tone: "attention" };
   if (pr.isDraft) return { kind: "draft", text: "Draft", fact: agentOn ? "agent working" : `idle ${since(pr.markers.at(-1)?.at ?? pr.createdAt)}`, next: null, tone: "muted" };
   if (agentOn) return { kind: "working", text: "Agent working", fact: "no CI yet", next: "agent working", tone: "neutral" };
   return { kind: "open", text: "Open", fact: `idle ${since(pr.markers.at(-1)?.at ?? pr.createdAt)}`, next: null, tone: "muted" };
@@ -523,12 +547,23 @@ function conversationGroups(rows: Row[], order: OrderBy): Group[] {
       session,
     };
   });
-  return groups.sort(
-    (a, b) =>
+  /** Where a conversation sits in the chosen order: its furthest-along, latest, newest or highest-numbered PR. */
+  const rank = (list: Row[]): number => {
+    if (order === "merge") return Math.min(...list.map((r) => PIPELINE.get(sectionOf(r))!));
+    if (order === "activity") return Math.max(...list.map(lastActivity));
+    if (order === "created") return Math.max(...list.map((r) => ms(r.pr.createdAt)));
+    return Math.max(...list.map((r) => r.pr.number));
+  };
+  return groups.sort((a, b) => {
+    const aNone = a.key === "none";
+    const bNone = b.key === "none";
+    if (aNone !== bNone) return Number(aNone) - Number(bNone);
+    return (
+      (order === "merge" ? rank(a.rows) - rank(b.rows) : rank(b.rows) - rank(a.rows)) ||
       Number(b.session?.state === "running") - Number(a.session?.state === "running") ||
-      Number(a.key === "none") - Number(b.key === "none") ||
-      b.rows.length - a.rows.length,
-  );
+      b.rows.length - a.rows.length
+    );
+  });
 }
 
 /** Group and order the board the way Linear's display options do; finished work always folds at the bottom. */
@@ -639,6 +674,8 @@ const FIT_MARGIN = 0.02;
 /** The time range the board opens on: from the oldest work still in progress to the last expected live time. */
 export function fitWindow(rows: Row[], now: number): { from: number; to: number } {
   const active = rows.filter((r) => !isHistory(r));
+  // An empty filter is a valid board: show a readable slice of now instead of an infinite range.
+  if (!active.length) return { from: now - FIT_MIN_PAST, to: now + FIT_MIN_FUTURE };
   const starts = active.map((r) => Math.min(ms(r.pr.createdAt), ...r.pr.spans.map((s) => ms(s.start))));
   const ends = active.flatMap((r) => r.forecast.segments.map((s) => s.end));
   const from = Math.max(now - FIT_MAX_PAST, Math.min(now - FIT_MIN_PAST, ...starts));

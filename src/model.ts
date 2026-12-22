@@ -101,6 +101,8 @@ export interface Pr {
   number: number;
   title: string;
   url: string;
+  /** GitHub login of the PR's author, so the board can default to one person's work. */
+  author: string;
   branch: string;
   base: string;
   state: "open" | "merged" | "closed";
@@ -114,14 +116,20 @@ export interface Pr {
   stackChildren: number[];
   mergeState: string;
   unresolvedThreads: number;
-  queue: { position: number; state: string; etaSeconds: number | null } | null;
+  /** `state` is GitHub's word for the entry: QUEUED has no build, AWAITING_CHECKS is building, MERGEABLE built green. */
+  queue: { position: number; state: string; etaSeconds: number | null; batch?: number } | null;
+  /** Asked for the merge queue but not let in yet: the queue's reason. */
+  queueHeld: string | null;
   spans: Span[];
   markers: Marker[];
   sessionIds: string[];
   needsYou: NeedsYou[];
   /** Present when an agent worktree on this machine has the branch checked out. */
   local: LocalBranch | null;
-  /** The master run that shipped this PR, and the other PRs it shipped with. */
+  /**
+   * The master run that shipped this PR, or the newest one trying to, and the other PRs in it. `outcome` is whether the
+   * run put its commits live, which a failed side job does not change. Null when it merged before the window.
+   */
   shippedBy: { runId: number; sha: string; url: string; withPrs: number[]; outcome: Outcome } | null;
 }
 
