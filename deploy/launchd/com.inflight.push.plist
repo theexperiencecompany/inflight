@@ -16,7 +16,8 @@
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <!-- No background priority: macOS starves background jobs first on a busy Mac, which is when agent status matters. -->
+  <!-- App priority, asked for by name: launchd throttles CPU and disk for every other type, unset included, and on a busy Mac that held updates for minutes. -->
+  <key>ProcessType</key><string>Interactive</string>
   <key>StandardOutPath</key><string>__HOME__/Library/Logs/inflight-push.log</string>
   <key>StandardErrorPath</key><string>__HOME__/Library/Logs/inflight-push.log</string>
 </dict>
