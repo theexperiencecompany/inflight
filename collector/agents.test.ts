@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { workingOn } from "../src/lib/tools.ts";
-import type { Session } from "../src/model.ts";
+import type { LocalBranch, Session } from "../src/model.ts";
 import { commandsIn } from "./local.ts";
+import { withCommands } from "./local-state.ts";
 import { openCodeBusy } from "./sessions.ts";
 
 void test("an OpenCode session whose last turn ended is not at work, however recently its row was touched", () => {
@@ -31,4 +32,12 @@ void test("a subagent on another branch counts as work on it while the session r
   } as unknown as Session;
   assert.deepEqual(["main-work", "side", "old"].map((b) => workingOn(s, b)), [true, true, false]);
   assert.equal(workingOn({ ...s, state: "idle" }, "side"), false);
+});
+
+void test("an upload carries the commands running now, not the ones git's last read came with", () => {
+  const old = { command: "finished", startedAt: "2026-12-22T12:00:00Z" };
+  const now = { command: "running", startedAt: "2026-12-22T12:30:00Z" };
+  const state = { worktree: "/w/a", unpushed: 2, agentCommands: [old] } as unknown as LocalBranch;
+  const sent = withCommands({ paths: ["/w/a"], branches: new Map([["a", state]]) }, new Map([["/w/a", [now]]]));
+  assert.deepEqual([sent.a.unpushed, sent.a.agentCommands], [2, [now]]);
 });

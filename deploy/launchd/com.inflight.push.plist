@@ -16,9 +16,7 @@
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <key>ProcessType</key><string>Background</string>
-  <key>LowPriorityIO</key><true/>
-  <key>Nice</key><integer>10</integer>
+  <!-- No background priority: macOS starves background jobs first on a busy Mac, which is when agent status matters. -->
   <key>StandardOutPath</key><string>__HOME__/Library/Logs/inflight-push.log</string>
   <key>StandardErrorPath</key><string>__HOME__/Library/Logs/inflight-push.log</string>
 </dict>
