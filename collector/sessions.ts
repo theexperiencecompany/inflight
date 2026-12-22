@@ -2,7 +2,6 @@ import { execFileSync } from "node:child_process";
 import { createReadStream, existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
-import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import type { MarkerKind, Session, Tool } from "../src/model.ts";
 import { REPO } from "./repo.ts";
@@ -210,18 +209,45 @@ const emptyRead = (): TranscriptRead => ({
   recent: [],
 });
 
-/** Reads one transcript into `out`; a subagent's file adds its branches and work to the session that spawned it. */
-async function readTranscript(path: string, sessionId: string, sinceMs: number, out: TranscriptRead, subagent: boolean): Promise<void> {
-  const pending = new Map<string, { at: string; branch: string | null; kind: LocalEvent["kind"]; label: string }>();
-  const pendingPr = new Set<string>();
-  const lines = createInterface({ input: createReadStream(path), crlfDelay: Infinity });
-  for await (const line of lines) {
+/** A transcript as far as it has been read. Agents only append, so the next read carries on from `offset`. */
+interface Reading {
+  inode: number;
+  /** Bytes read, up to the end of the last whole line. */
+  offset: number;
+  out: TranscriptRead;
+  /** Commands whose results had not been written yet. */
+  pending: Map<string, { at: string; branch: string | null; kind: LocalEvent["kind"]; label: string }>;
+  pendingPr: Set<string>;
+}
+
+const NEWLINE = 0x0a;
+
+/** The whole lines after `reading.offset`, moving it past each; a line still being written waits for the next read. */
+async function* newLines(path: string, reading: Reading): AsyncGenerator<string> {
+  let parts: Buffer[] = [];
+  for await (const chunk of createReadStream(path, { start: reading.offset }) as AsyncIterable<Buffer>) {
+    let from = 0;
+    for (let nl = chunk.indexOf(NEWLINE); nl >= 0; nl = chunk.indexOf(NEWLINE, from)) {
+      const line = Buffer.concat([...parts, chunk.subarray(from, nl)]);
+      parts = [];
+      from = nl + 1;
+      reading.offset += line.length + 1;
+      yield line.toString("utf8");
+    }
+    if (from < chunk.length) parts.push(chunk.subarray(from));
+  }
+}
+
+/** Reads what a transcript has gained into `reading`; a subagent's file adds its branches and work to the session that spawned it. */
+async function readTranscript(path: string, sessionId: string, sinceMs: number, reading: Reading, subagent: boolean): Promise<void> {
+  const { out, pending, pendingPr } = reading;
+  for await (const line of newLines(path, reading)) {
     if (!line) continue;
     let d: Record<string, unknown>;
     try {
       d = JSON.parse(line) as Record<string, unknown>;
     } catch {
-      continue; // a transcript being written can end mid-line
+      continue; // a write cut short by a crash leaves a broken line behind
     }
     if (d.type === "ai-title" && typeof d.aiTitle === "string") out.title ??= d.aiTitle;
     if (d.type === "custom-title" && typeof d.customTitle === "string") out.title = d.customTitle;
@@ -287,17 +313,19 @@ async function readTranscript(path: string, sessionId: string, sinceMs: number, 
   }
 }
 
-/** Parsed transcripts by path, reused until the file changes: the uploader re-reads only what an agent appended to. */
-const parsed = new Map<string, { mtimeMs: number; size: number; read: TranscriptRead }>();
+/** Transcripts by path. They run to 100 MB and more, so a round reads only what agents appended since the last one. */
+const readings = new Map<string, Reading>();
 
-async function readFile(path: string, sessionId: string, sinceMs: number, subagent: boolean): Promise<TranscriptRead> {
-  const { mtimeMs, size } = statSync(path);
-  const hit = parsed.get(path);
-  if (hit && hit.mtimeMs === mtimeMs && hit.size === size) return hit.read;
-  const read = emptyRead();
-  await readTranscript(path, sessionId, sinceMs, read, subagent);
-  parsed.set(path, { mtimeMs, size, read });
-  return read;
+export async function readFile(path: string, sessionId: string, sinceMs: number, subagent: boolean): Promise<TranscriptRead> {
+  const { size, ino } = statSync(path);
+  let reading = readings.get(path);
+  // A shorter or different file was rewritten, not appended to: start over.
+  if (!reading || reading.inode !== ino || size < reading.offset) {
+    reading = { inode: ino, offset: 0, out: emptyRead(), pending: new Map(), pendingPr: new Set() };
+    readings.set(path, reading);
+  }
+  if (size > reading.offset) await readTranscript(path, sessionId, sinceMs, reading, subagent);
+  return reading.out;
 }
 
 /** A session's own transcript, with its subagents' branches, work and local checks folded in. */
@@ -323,6 +351,11 @@ async function readSession(file: string, sessionId: string, sinceMs: number): Pr
       for (const n of sub.prs) out.prs.add(n);
       out.events.push(...sub.events);
     }
+  // A reading lives as long as the uploader, so what has left the window since it was read is dropped here.
+  const inWindow = (t: number) => t >= sinceMs;
+  out.times = out.times.filter(inWindow);
+  out.timesByBranch = new Map([...out.timesByBranch].flatMap(([b, t]) => (t.some(inWindow) ? [[b, t.filter(inWindow)] as const] : [])));
+  out.events = out.events.filter((e) => inWindow(Date.parse(e.at)));
   return out.times.length ? out : null;
 }
 
