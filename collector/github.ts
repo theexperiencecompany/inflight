@@ -1,7 +1,10 @@
 import { execFileSync } from "node:child_process";
+import { QUEUE_APP_ID, QUEUE_BOT, QUEUE_CHECK } from "./gitea-mq.ts";
 
 const API = "https://api.github.com";
 const PER_PAGE = 100;
+/** The reason and the first failed job are at the top of the queue's comment. */
+const QUEUE_COMMENT_CHARS = 600;
 
 /** A GitHub call that has not answered in this long has hung; without a limit it stalls the whole refresh for minutes. */
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -276,8 +279,14 @@ export interface GqlPr {
   mergeQueueEntry: { position: number; state: string; estimatedTimeToMerge: number | null } | null;
   reviewThreads: { nodes: Array<{ isResolved: boolean; isOutdated: boolean }> };
   timelineItems: {
-    nodes: Array<{ __typename: string; createdAt: string; reason?: string }>;
+    nodes: Array<{ __typename: string; createdAt: string; reason?: string; label?: { name: string }; actor?: { login: string } | null }>;
   };
+  /** The queue fields are absent in state saved before they were read. */
+  labels?: { nodes: Array<{ name: string }> };
+  /** Only the merge queue's own comments, which say why it took a PR out. */
+  comments?: { nodes: Array<{ createdAt: string; author: { login: string } | null; body: string }> };
+  /** The merge queue's check on the head commit. */
+  commits?: { nodes: Array<{ commit: { checkSuites: { nodes: Array<{ checkRuns: { nodes: Array<{ summary: string | null; status: string; conclusion: string | null }> } }> } } }> };
 }
 
 const PR_FIELDS = `
@@ -288,12 +297,19 @@ const PR_FIELDS = `
   statusCheckRollup { state }
   mergeQueueEntry { position state estimatedTimeToMerge }
   reviewThreads(first: 100) { nodes { isResolved isOutdated } }
-  timelineItems(last: 60, itemTypes: [ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT, MERGED_EVENT]) {
+  labels(first: 30) { nodes { name } }
+  comments(last: 30) { nodes { createdAt author { login } body } }
+  commits(last: 1) { nodes { commit { checkSuites(first: 1, filterBy: { appId: ${QUEUE_APP_ID} }) { nodes {
+    checkRuns(first: 1, filterBy: { checkName: "${QUEUE_CHECK}", checkType: LATEST }) { nodes { summary status conclusion } }
+  } } } } }
+  timelineItems(last: 60, itemTypes: [ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT, MERGED_EVENT, LABELED_EVENT, UNLABELED_EVENT]) {
     nodes {
       __typename
       ... on AddedToMergeQueueEvent { createdAt }
       ... on RemovedFromMergeQueueEvent { createdAt reason }
       ... on MergedEvent { createdAt }
+      ... on LabeledEvent { createdAt label { name } actor { login } }
+      ... on UnlabeledEvent { createdAt label { name } actor { login } }
     }
   }`;
 
@@ -305,7 +321,11 @@ export async function fetchPrs(repo: string, numbers: number[]): Promise<GqlPr[]
     const body = chunk.map((n) => `pr${n}: pullRequest(number: ${n}) { ${PR_FIELDS} }`).join("\n");
     const query = `query { repository(owner: "${owner}", name: "${name}") { ${body} } }`;
     const res = await graphql<{ repository: Record<string, GqlPr> }>(query);
-    return Object.values(res.repository);
+    // Other bots' comments run to many KB each and would be saved with every PR.
+    return Object.values(res.repository).map((p) => ({
+      ...p,
+      comments: { nodes: (p.comments?.nodes ?? []).flatMap((c) => (c.author?.login === QUEUE_BOT ? [{ ...c, body: c.body.slice(0, QUEUE_COMMENT_CHARS) }] : [])) },
+    }));
   });
   return results.flat();
 }

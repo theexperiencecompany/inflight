@@ -1,10 +1,11 @@
 import type { Pr, Session, StageKind } from "../model.ts";
 import type { SectionKey, Status } from "./derive.ts";
+import { workingOn } from "./tools.ts";
 
 /** What a section holds and why it is on the board, for the hover on its header. */
 export const SECTION_MEANING: Record<SectionKey, string> = {
   shipping: "Merged into master. Master builds the merge commit, then deploys it to production.",
-  queue: "In GitHub's merge queue: each entry is tested on top of master and the entries ahead, then merged in order.",
+  queue: "In the merge queue: each batch is tested on top of master and the batches ahead, then merged in order.",
   ready: "Checks passed and nothing blocks them, but nobody has added them to the merge queue yet.",
   checks: "CI is running on the latest push.",
   failing: "The latest CI run or merge-queue run failed. Red means no agent on this Mac has the branch open.",
@@ -51,17 +52,23 @@ export function statusMeaning(status: Status, pr: Pr): string {
         ? "Merged, but master's build for the merge commit has not started yet."
         : "Merged. Master is building the merge commit; the deploy follows.";
     case "merged":
-      return "Merged, but no deploy ran: nothing in it ships to production.";
+      return pr.shippedBy ? "Merged, but no deploy ran: nothing in it ships to production." : "Merged before the hours this board covers.";
     case "queued":
-      if (pr.queue?.state === "QUEUED") return "In the merge queue, not building yet: GitHub builds a few entries at a time, so it waits for a slot.";
+      if (!pr.queue && pr.queueHeld) return "Asked to merge, but the queue has not let it in yet.";
+      if (pr.queue?.state === "QUEUED") return "In the merge queue, not building yet: the queue builds a few batches at a time, so it waits for a slot.";
       if (pr.queue?.state === "MERGEABLE") return "Its merge-queue build passed. It merges as soon as the entries ahead of it merge.";
       return "Building in the merge queue: tested on top of master and every entry ahead of it.";
     case "checks":
       return "CI is running on the latest push.";
     case "failed":
+      if (pr.state === "merged")
+        return status.text === "Partly live"
+          ? `Merged and partly deployed: ${status.fact ?? "a job failed"}, so the rest is not live. The next green master run ships it.`
+          : `Merged but not live: ${status.fact ?? "master's run failed"}. The next green master run ships it.`;
+      if (pr.mergeState === "DIRTY" && status.text === "Conflicts") return "Checks passed, but it conflicts with master, so the queue will not take it.";
       return `CI failed on the latest push (${status.fact}).`;
     case "ejected":
-      return `The merge queue threw it out: ${status.fact} failed when tested on top of master.`;
+      return `The merge queue threw it out after testing it on top of master: ${status.fact}.`;
     case "green":
       return status.next?.startsWith("lands with")
         ? "Checks passed, but it sits on a PR below it in the stack, which has to land first. Queue the stack together."
@@ -103,7 +110,7 @@ export function agentAbsence(lead: Session | undefined, pr: Pr): { short: string
       short: "no agent on it",
       detail: "No Conductor, Claude Code or OpenCode session on this Mac has worked on this branch lately, so nothing here is fixing or watching it.",
     };
-  if (lead.state === "running" && lead.branch !== pr.branch)
+  if (lead.state === "running" && !workingOn(lead, pr.branch))
     return {
       short: "agent on another branch",
       detail: `"${lead.title}" worked on this branch earlier, but it is working on ${lead.branch ?? "another branch"} now, so nothing is fixing this one.`,

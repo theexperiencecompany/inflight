@@ -10,7 +10,7 @@ import { GITHUB_POLL_MS, HEARTBEAT_MS } from "../src/lib/freshness.ts";
 import { emptyLog, type EstimateLog } from "./accuracy.ts";
 import { assemble, type GithubData, type LocalData } from "./assemble.ts";
 import type { GhJob, GhRun } from "./github.ts";
-import { collectGithub, emptyCache } from "./github-state.ts";
+import { collectGithub, emptyCache, jobsKey } from "./github-state.ts";
 import { trackProgress } from "./refresh-progress.ts";
 
 const WINDOW_HOURS = 30;
@@ -112,7 +112,7 @@ export function livePlugin(): Plugin {
   // Saved before images were read: none known until the first refresh reads the registry.
   if (github) github.registry ??= { builds: {}, live: [], readAt: new Date(0).toISOString() };
   // Finished runs' jobs never change: seed the cache from the saved state so a restart re-fetches only live runs.
-  for (const r of saved.github?.runs ?? []) if (r.status === "completed" && saved.github!.jobsByRun[r.id]) cache.jobs.set(r.id, saved.github!.jobsByRun[r.id]);
+  for (const r of saved.github?.runs ?? []) if (r.status === "completed" && saved.github!.jobsByRun[r.id]) cache.jobs.set(jobsKey(r), saved.github!.jobsByRun[r.id]);
   let local: LocalData = saved.local ?? EMPTY_LOCAL;
   // State saved before agent commands were reported: none known until the Mac's next upload.
   for (const b of Object.values(local.branches)) b.agentCommands ??= [];
@@ -210,7 +210,8 @@ export function livePlugin(): Plugin {
       if (i < 0) return false;
       const known = github.runs[i];
       github.runs[i] = { ...known, status: run.status, conclusion: run.conclusion, updated_at: run.updated_at, run_started_at: run.run_started_at, run_attempt: run.run_attempt };
-      return run.status !== "completed";
+      // A re-run starts its jobs over: the ones on the board are the last attempt's, so read them again.
+      return run.status !== "completed" && run.run_attempt === known.run_attempt;
     }
     return false;
   };

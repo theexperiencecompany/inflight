@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { LocalData } from "./assemble.ts";
 import { pool } from "./github.ts";
-import { agentCommands, localBranch, repoState, worktreesByBranch } from "./local.ts";
+import { agentCommands, commandsIn, localBranch, repoState, worktreesByBranch } from "./local.ts";
 import { collectSessions } from "./sessions.ts";
 
 /** The checkout whose worktrees the agents work in; every agent worktree of the repo hangs off it. */
@@ -19,7 +19,8 @@ export async function collectLocal(sinceMs: number, branches: string[] | null, p
   ]);
   const open = branches ? new Set(branches) : null;
   const wanted = [...worktrees.keys()].filter((b) => !open || open.has(b));
-  const states = await pool(wanted, 4, (b) => localBranch(worktrees.get(b)!, b, running, repo));
+  const paths = [...worktrees.values()].map((w) => w.path);
+  const states = await pool(wanted, 4, (b) => localBranch(worktrees.get(b)!, b, commandsIn(worktrees.get(b)!.path, running, paths), repo));
   return {
     collectedAt: new Date().toISOString(),
     sessions: sessions.sessions,

@@ -335,6 +335,15 @@ function currentBranch(dir: string): string | null {
   }
 }
 
+/**
+ * OpenCode stamps when a turn began and when it ended and never clears either, so a session is at work only while the
+ * start is the later one. Older sessions have no stamps; for them, a write in the last two minutes stands in.
+ */
+export function openCodeBusy(busyAt: number | null, idleAt: number | null, updatedAt: number, now: number): boolean {
+  if (busyAt) return busyAt > (idleAt ?? 0);
+  return !idleAt && now - updatedAt < 2 * 60 * 1000;
+}
+
 /** OpenCode stores the model as JSON like {"id": "..."}; anything else means no model is known. */
 function modelId(raw: unknown): string | null {
   if (typeof raw !== "string" || !raw) return null;
@@ -436,7 +445,7 @@ function readOpenCode(sinceMs: number, knownBranches: Set<string> | null): OpenC
   const db = new DatabaseSync(OPENCODE_DB, { readOnly: true });
   const rows = db
     .prepare(
-      `select id, title, directory, model, time_created, time_updated, time_busy, cost, tokens_input, tokens_output
+      `select id, title, directory, model, time_created, time_updated, time_busy, time_idle, cost, tokens_input, tokens_output
          from session_v2 where time_updated >= ? and parent_id is null and time_archived is null and tokens_input > 0`,
     )
     .all(sinceMs) as Array<Record<string, string | number | null>>;
@@ -460,7 +469,7 @@ function readOpenCode(sinceMs: number, knownBranches: Set<string> | null): OpenC
           title: String(r.title || "Untitled"),
           folder: basename(directory),
           branch: read.lastBranch,
-          state: r.time_busy || Date.now() - Number(r.time_updated) < 2 * 60 * 1000 ? ("running" as const) : ("idle" as const),
+          state: openCodeBusy(r.time_busy as number | null, r.time_idle as number | null, Number(r.time_updated), Date.now()) ? ("running" as const) : ("idle" as const),
           model: modelId(r.model),
           start,
           end,

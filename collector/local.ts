@@ -88,10 +88,12 @@ async function mergeConflicts(path: string, objects: string, master: string, hea
   }
 }
 
-/** Claude Code runs every command through a shell that sources its snapshot; the path marks a command an agent started. */
-const AGENT_SHELL = "/.claude/shell-snapshots/";
-/** The command the agent asked for, without the wrapper Claude Code puts around it. */
-const AGENT_EVAL = /eval '(.*?)' < \/dev\/null/s;
+/** Claude Code runs every command through a shell that sources its snapshot, kept under whichever config folder the account uses. */
+const AGENT_SHELL = "/shell-snapshots/snapshot-";
+/** The command the agent asked for, without the wrapper around it. A multi-line one ends at its first line, where ps breaks it. */
+const AGENT_EVAL = /eval '(.*?)(?:' < \/dev\/null|$)/;
+/** Watchers that keep an idle session reachable run for as long as it is open; one running says nothing about work. */
+const IDLE_WATCHER = /concord-relay|concord inbox watch/;
 const COMMAND_CHARS = 200;
 /** Full paths: launchd starts the uploader with a PATH that has neither /usr/sbin nor much else. */
 const LSOF = "/usr/sbin/lsof";
@@ -117,7 +119,7 @@ export async function agentCommands(): Promise<Map<string, AgentCommand[]>> {
   const { stdout } = await run(PS, ["-o", "pid=,lstart=,command=", "-p", [...cwdOf.keys()].join(",")], { maxBuffer: 16 * 1024 * 1024 });
   for (const line of stdout.split("\n")) {
     const m = /^\s*(\d+)\s+(\w{3} \w{3}\s+\d+ [\d:]+ \d{4})\s+(.*)$/.exec(line);
-    if (!m || !m[3].includes(AGENT_SHELL)) continue;
+    if (!m || !m[3].includes(AGENT_SHELL) || IDLE_WATCHER.test(m[3])) continue;
     const cwd = cwdOf.get(m[1])!;
     const command = (AGENT_EVAL.exec(m[3])?.[1] ?? m[3]).replace(/\s+/g, " ").slice(0, COMMAND_CHARS);
     const startedAt = new Date(m[2]).toISOString();
@@ -129,13 +131,16 @@ export async function agentCommands(): Promise<Map<string, AgentCommand[]>> {
   return out;
 }
 
-/** Commands running in this worktree or a directory inside it. */
-export function commandsIn(worktree: string, running: Map<string, AgentCommand[]>): AgentCommand[] {
-  return [...running].flatMap(([cwd, list]) => (cwd === worktree || cwd.startsWith(`${worktree}/`) ? list : []));
+const within = (dir: string, root: string) => dir === root || dir.startsWith(`${root}/`);
+
+/** Commands running in this worktree. Agents keep worktrees inside worktrees, so a command belongs to the innermost one only. */
+export function commandsIn(worktree: string, running: Map<string, AgentCommand[]>, worktrees: string[]): AgentCommand[] {
+  const nested = worktrees.filter((w) => w !== worktree && within(w, worktree));
+  return [...running].flatMap(([cwd, list]) => (within(cwd, worktree) && !nested.some((w) => within(cwd, w)) ? list : []));
 }
 
 /** What the branch looks like on this machine compared with what CI and master have seen. */
-export async function localBranch(tree: Worktree, branch: string, running: Map<string, AgentCommand[]>, repo: RepoState): Promise<LocalBranch> {
+export async function localBranch(tree: Worktree, branch: string, running: AgentCommand[], repo: RepoState): Promise<LocalBranch> {
   const { path, head } = tree;
   const upstream = repo.refs.get(`refs/remotes/origin/${branch}`);
   const master = repo.refs.get(MASTER);
@@ -150,7 +155,7 @@ export async function localBranch(tree: Worktree, branch: string, running: Map<s
   const conflicts = merge.code === 1 ? merge.out.split("\n").slice(1).filter(Boolean) : [];
   return {
     worktree: path,
-    agentCommands: commandsIn(path, running),
+    agentCommands: running,
     unpushed: upstream ? Number(ahead.out) : null,
     uncommitted: dirty.out ? dirty.out.split("\n").length : 0,
     behindMaster: Number(behind.out) || 0,
