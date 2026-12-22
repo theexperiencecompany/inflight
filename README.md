@@ -29,7 +29,8 @@ Click a run on the rail for its job graph, with the longest chain highlighted:
 - **Markers** for opened, added to and ejected from the queue, merged, and deployed; globes on the time axis for each production deploy. Only now and the day boundary run down the board as lines.
 - **Stacks** drawn as a thin line in the stack's colour joining the PR icons, numbered bottom first; a PR higher up says it lands with its stack.
 - **Agents**: the session on each PR (tool icon and tab title), a shimmering title when an agent is on the branch right now, and where a linked agent is otherwise (idle, waiting for you, on another branch). An agent counts as on a branch when its session runs on that branch, or when a command it started (a test stack, a CI watch) is still running in the branch's worktree, which catches background agents whose transcripts go quiet during a long command.
-- **Shipped rows** stay compact; hovering the title shows the state and every agent that worked on it. A PR whose master run was cancelled by a newer push reads as shipped by the run that deployed it.
+- **Shipped rows** stay compact; hovering the title shows the state and every agent that worked on it. A PR whose master run failed or was replaced by a newer push reads as shipped by the first later run that deployed everything, since master builds from the last commit that fully shipped (`collector/master.ts`). Until one does it says what broke, or "Partly live" when only web went out.
+- **The merge queue** is gaia's own, [gitea-mq](https://github.com/theexperiencecompany/gitea-mq): the `merge-queue` label, its check on the PR, its `gitea-mq/batch/N` runs and its ejection comments are read into the same queue states as GitHub's (`collector/gitea-mq.ts`).
 
 ### Every mark explains itself
 
@@ -101,6 +102,7 @@ pnpm install
 pnpm dev            # the live board, reading GitHub and webhooks
 pnpm push           # in another terminal: post this Mac's agents and worktrees to it
 pnpm collect        # or: write a one-off public/snapshot.json
+pnpm test           # what counts as shipped, queued, and an agent at work
 ```
 
 ## Dither Kit

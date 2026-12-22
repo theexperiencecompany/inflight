@@ -38,7 +38,7 @@ export interface Flow {
 }
 
 /** How well a run's job name belongs to a declared job: exact, reusable-workflow child, then matrix leg. */
-function matchScore(name: string, bases: string[]): number {
+export function matchScore(name: string, bases: string[]): number {
   let best = 0;
   for (const base of bases) {
     if (name === base) return 100;

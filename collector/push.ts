@@ -6,9 +6,10 @@ const SERVER = process.env.INFLIGHT_SERVER ?? "https://inflight.aryanranderiya.c
 const INTERVAL_MS = Number(process.env.INFLIGHT_PUSH_MS ?? LOCAL_PUSH_MS);
 const WINDOW_HOURS = 30;
 
-let branches: string[] | null = null;
+/** Open PRs' branches, the only worktrees read. Empty until the board names them: the repo has far more, and reading all of them takes minutes. */
+let branches: string[] = [];
 let prBranches: string[] | null = null;
-// Seed from the board so a restart uploads at once instead of reading every worktree in the repo.
+// Seed from the board so the first upload after a restart already has its worktrees.
 try {
   const r = await fetch(`${SERVER}/snapshot.json`);
   if (r.ok) {
@@ -18,7 +19,7 @@ try {
     prBranches = prs.map((p) => p.branch);
   }
 } catch {
-  // The server is down or still starting; the first upload will fill these in.
+  // The server is down or still starting; its answer to the first upload names them.
 }
 for (;;) {
   const started = Date.now();
@@ -27,7 +28,7 @@ for (;;) {
     const res = await fetch(`${SERVER}/api/local`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data) });
     if (!res.ok) throw new Error(`server answered ${res.status}: ${await res.text()}`);
     const next = (await res.json()) as { branches: string[] | null; prBranches?: string[] | null };
-    branches = next.branches;
+    branches = next.branches ?? [];
     prBranches = next.prBranches ?? next.branches ?? null;
   } catch (e) {
     console.error(`[inflight push] ${new Date().toISOString()} ${String(e)}`);

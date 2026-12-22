@@ -1,6 +1,8 @@
 import type { StageMedians } from "../src/model.ts";
-import { deployWindow, type GithubData, quantile, REPO } from "./assemble.ts";
+import { type GithubData, quantile, REPO } from "./assemble.ts";
+import { isBatchRun } from "./gitea-mq.ts";
 import { fetchPrs, type GhJob, type GhRun, listCiRuns, listJobs, listPrNumbers, pool } from "./github.ts";
+import { deployWindow } from "./master.ts";
 import type { Progress } from "./refresh-progress.ts";
 import { collectRegistry, emptyRegistryCache, type RegistryCache } from "./registry.ts";
 import { fetchWorkflow } from "./workflow.ts";
@@ -12,12 +14,14 @@ const SLOW_DATA_TTL_MS = 60 * 60_000;
 
 /** What the server keeps between refreshes so each one only asks GitHub for what can have changed. */
 export interface GithubCache {
-  /** A finished run's jobs never change, so they are fetched once. */
-  jobs: Map<number, GhJob[]>;
+  /** A finished attempt's jobs never change, so they are fetched once; a re-run is a new attempt under the same run id. */
+  jobs: Map<string, GhJob[]>;
   stats: { at: number; value: { medians: StageMedians; p90: StageMedians } } | null;
   workflow: { at: number; value: GithubData["workflow"] } | null;
   registry: RegistryCache;
 }
+
+export const jobsKey = (r: GhRun): string => `${r.id}:${r.run_attempt}`;
 
 export const emptyCache = (): GithubCache => ({ jobs: new Map(), stats: null, workflow: null, registry: emptyRegistryCache() });
 
@@ -26,7 +30,7 @@ async function stageStats(jobsOf: (r: GhRun) => Promise<GhJob[]>): Promise<{ med
   const runs = (await listCiRuns(REPO, since, "&status=success")).filter((r) => r.run_attempt === 1);
   const secs = (r: GhRun) => (Date.parse(r.updated_at) - Date.parse(r.run_started_at)) / 1000;
   const checks = runs.flatMap((r) => (r.event === "pull_request" ? [secs(r)] : []));
-  const queue = runs.flatMap((r) => (r.event === "merge_group" ? [secs(r)] : []));
+  const queue = runs.flatMap((r) => (r.event === "merge_group" || isBatchRun(r) ? [secs(r)] : []));
   const master = runs.filter((r) => r.event === "push" && r.head_branch === "master").slice(0, 25);
   const split = await pool(master, 6, async (r) => {
     const jobs = await jobsOf(r);
@@ -52,10 +56,10 @@ async function stageStats(jobsOf: (r: GhRun) => Promise<GhJob[]>): Promise<{ med
 export async function collectGithub(sinceMs: number, cache: GithubCache, progress: Progress): Promise<GithubData> {
   const since = new Date(sinceMs).toISOString();
   const jobsOf = async (r: GhRun): Promise<GhJob[]> => {
-    const hit = cache.jobs.get(r.id);
+    const hit = cache.jobs.get(jobsKey(r));
     if (hit) return hit;
     const jobs = await listJobs(REPO, r.id);
-    if (r.status === "completed") cache.jobs.set(r.id, jobs);
+    if (r.status === "completed") cache.jobs.set(jobsKey(r), jobs);
     return jobs;
   };
   const fresh = <T,>(entry: { at: number; value: T } | null) => (entry && Date.now() - entry.at < SLOW_DATA_TTL_MS ? entry.value : null);
@@ -92,7 +96,7 @@ export async function collectGithub(sinceMs: number, cache: GithubCache, progres
       return fetchPrs(REPO, numbers);
     }),
     progress.step("Jobs of each run", async (note) => {
-      const known = runs.filter((r) => cache.jobs.has(r.id)).length;
+      const known = runs.filter((r) => cache.jobs.has(jobsKey(r))).length;
       let done = 0;
       const tell = () => note(`${done} of ${runs.length} runs, ${known} from cache`);
       tell();

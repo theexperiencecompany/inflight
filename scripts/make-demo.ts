@@ -117,6 +117,7 @@ function pr(spec: PrSpec): Pr {
     mergeState: "CLEAN",
     unresolvedThreads: spec.threads ?? 0,
     queue: spec.queue ?? null,
+    queueHeld: null,
     spans: spec.spans,
     markers: [mark("opened", spec.openedMinAgo, "PR opened"), ...(spec.markers ?? [])].toSorted((a, b) => a.at.localeCompare(b.at)),
     sessionIds: spec.sessions ?? [],
