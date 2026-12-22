@@ -41,7 +41,8 @@ function Board({ snap, stream, refresh, loadError, onRefresh }: { snap: Snapshot
   const [pxPerMin, setPxPerMin] = useState<number | null>(SAVED_VIEW ? clampZoom(SAVED_VIEW.pxPerMin) : null);
   const [group, setGroup] = useState<GroupBy>(SAVED_VIEW?.group ?? "stage");
   const [order, setOrder] = useState<OrderBy>(SAVED_VIEW?.order ?? "merge");
-  const [author, setAuthor] = useState<AuthorFilter>(SAVED_VIEW?.author ?? "mine");
+  // The demo's made-up PRs belong to nobody, so "mine" would show an empty board.
+  const [author, setAuthor] = useState<AuthorFilter>(SAVED_VIEW?.author ?? (DEMO ? "all" : "mine"));
   const [selected, setSelected] = useState<number | null>(null);
   const [run, setRun] = useState<OpenRun | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
