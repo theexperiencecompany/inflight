@@ -13,10 +13,11 @@ import { ScrollRow } from "./ScrollRow.tsx";
 import { EjectedStat, ShipTimeStats } from "./ShipStats.tsx";
 import { Hint } from "./Text.tsx";
 import { Tip } from "./Tips.tsx";
-import { AccuracyChip, FreshnessStamp, PrList, TimeSplitChip } from "./TopBarStats.tsx";
+import { EstimateScores, FreshnessStamp, PrList, TimeSplitChip } from "./TopBarStats.tsx";
 import "./TopBar.css";
 
-const NEXT_SHOWN = 3;
+/** PRs after the next one, listed in its tooltip. */
+const LATER_SHOWN = 6;
 
 interface Props {
   summary: Summary;
@@ -75,6 +76,8 @@ export function TopBar({ summary, now, wall, refresh, registry, split, accuracy,
   const { ready, failing, review } = summary.needYou;
   const needs = ready + failing + review;
   const parts = [ready && `${ready} to queue`, failing && `${failing} failing, nobody fixing`, review && `${review} in review`].filter(Boolean);
+  const [next, ...rest] = summary.next;
+  const later = rest.slice(0, LATER_SHOWN);
   return (
     <header className="topbar">
       <ScrollRow label="Board numbers">
@@ -97,24 +100,6 @@ export function TopBar({ summary, now, wall, refresh, registry, split, accuracy,
 
         <ShipTimeStats prs={prs} log={ships} author={author} now={now} />
 
-        <div className="tb-block tb-next">
-          <Globe02Icon size={16} />
-          <span className="tb-label">Next live</span>
-          <AccuracyChip accuracy={accuracy} />
-            {summary.next.length === 0 && <span className="tb-sub">nothing on its way</span>}
-          {summary.next.slice(0, NEXT_SHOWN).map((n) => (
-            <Tooltip key={n.pr} delay={200} closeDelay={0}>
-              <Button size="sm" variant="ghost" className="tb-next-item" onPress={() => onJump(n.pr)}>
-                <span className="num">#{n.pr}</span>
-                <span className="num tb-at">{formatIn(n.at, now)}</span>
-              </Button>
-              <Tooltip.Content placement="bottom" className="max-w-xl break-normal text-sm">
-                <Tip title={n.title} state={n.stage} facts={[["Live", formatEta(n.at, now)]]} hint="Click to jump to the row" />
-              </Tooltip.Content>
-            </Tooltip>
-          ))}
-        </div>
-
         <EjectedStat prs={prs} log={ships} author={author} now={now} />
 
         <Hint
@@ -136,6 +121,35 @@ export function TopBar({ summary, now, wall, refresh, registry, split, accuracy,
 
         <TimeSplitChip split={split} />
       </ScrollRow>
+
+      <div className="tb-block tb-next">
+        <Globe02Icon size={16} />
+        <span className="tb-label">Next live</span>
+        {!next && <span className="tb-sub">nothing on its way</span>}
+        {next && (
+          <Tooltip delay={200} closeDelay={0}>
+            <Button size="sm" variant="ghost" className="tb-next-item" onPress={() => onJump(next.pr)}>
+              <span className="num tb-n">{formatIn(next.at, now)}</span>
+              <span className="num tb-at">
+                #{next.pr}
+                {summary.next.length > 1 && ` +${summary.next.length - 1}`}
+              </span>
+            </Button>
+            <Tooltip.Content placement="bottom end" className="max-w-xl break-normal text-sm">
+              <Tip
+                wide
+                title={next.title}
+                state={next.stage}
+                facts={[["Live", formatEta(next.at, now)]]}
+                listTitle={later.length ? "Then" : undefined}
+                list={later.length ? [<PrList key="prs" prs={later.map((n) => ({ pr: n.pr, title: n.title, why: formatIn(n.at, now) }))} />] : undefined}
+                sections={[{ title: "How good the estimates were, last 24 hours", body: <EstimateScores accuracy={accuracy} /> }]}
+                hint="Click to jump to the row"
+              />
+            </Tooltip.Content>
+          </Tooltip>
+        )}
+      </div>
 
       <div className="tb-controls">
         <Dropdown>
