@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import type { RefreshState, Snapshot } from "../model.ts";
-import type { StreamHealth } from "./freshness.ts";
+import { LOCAL_PUSH_MS, type StreamHealth } from "./freshness.ts";
+import { paced } from "./reload-pace.ts";
 
 /**
  * `?demo`, or a build with VITE_INFLIGHT_DEMO=1 (the public demo site), shows the bundled demo snapshot with no live
@@ -37,11 +38,15 @@ async function load(): Promise<void> {
   }
 }
 
+/** A change shows within this long; the Mac's own data is no fresher. Refresh loads at once. */
+const reload = paced(load, LOCAL_PUSH_MS, () => document.hidden);
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   if (!stream && DEMO && !state.snap) void load();
   if (!stream && !DEMO) {
     void load();
+    document.addEventListener("visibilitychange", reload);
     stream = new EventSource(STREAM_URL);
     const heard = () => set({ stream: { connected: true, lastHeardAt: Date.now() } });
     stream.onopen = heard;
@@ -53,7 +58,7 @@ function subscribe(listener: () => void): () => void {
     });
     stream.onmessage = () => {
       heard();
-      void load();
+      reload();
     };
     // EventSource reconnects by itself; until it does, the board says it is cut off.
     stream.onerror = () => set({ stream: { connected: false, lastHeardAt: state.stream?.lastHeardAt ?? null } });
@@ -63,6 +68,7 @@ function subscribe(listener: () => void): () => void {
     if (listeners.size === 0) {
       stream?.close();
       stream = null;
+      document.removeEventListener("visibilitychange", reload);
     }
   };
 }

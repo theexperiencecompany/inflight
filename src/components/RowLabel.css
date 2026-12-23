@@ -51,7 +51,8 @@
   background-clip: text;
   -webkit-background-clip: text;
   color: transparent;
-  animation: shimmer 2.4s linear infinite;
+  /* Ten steps a second: a smooth sweep repaints on every frame, 17% of a core for as long as the board is open. */
+  animation: shimmer 2.4s steps(24) infinite;
 }
 @keyframes shimmer {
   from {
