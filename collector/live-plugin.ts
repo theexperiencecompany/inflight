@@ -5,11 +5,12 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Http2SecureServer } from "node:http2";
 import type { Connect, Plugin } from "vite";
-import type { RefreshState, RefreshTrigger, Snapshot } from "../src/model.ts";
+import type { RefreshState, RefreshTrigger, ShipLog, Snapshot } from "../src/model.ts";
 import { GITHUB_POLL_MS, HEARTBEAT_MS } from "../src/lib/freshness.ts";
 import { emptyLog, type EstimateLog } from "./accuracy.ts";
 import { assemble, type GithubData, type LocalData } from "./assemble.ts";
 import type { GhJob, GhRun } from "./github.ts";
+import { emptyShipLog } from "./ship-log.ts";
 import { collectGithub, emptyCache, jobsKey } from "./github-state.ts";
 import { trackProgress } from "./refresh-progress.ts";
 
@@ -38,6 +39,7 @@ interface SavedState {
   github: GithubData | null;
   local: LocalData | null;
   estimates?: EstimateLog;
+  ships?: ShipLog;
 }
 
 function loadState(): SavedState {
@@ -117,6 +119,7 @@ export function livePlugin(): Plugin {
   // State saved before agent commands were reported: none known until the Mac's next upload.
   for (const b of Object.values(local.branches)) b.agentCommands ??= [];
   const estimates: EstimateLog = saved.estimates ?? emptyLog();
+  const ships: ShipLog = saved.ships ?? emptyShipLog();
   let githubError: string | null = null;
   let broadcast: NodeJS.Timeout | undefined;
   let snapshot: Snapshot | null = null;
@@ -138,12 +141,12 @@ export function livePlugin(): Plugin {
 
   const publish = () => {
     if (!github) return;
-    snapshot = assemble(github, local, githubError, estimates);
+    snapshot = assemble(github, local, githubError, estimates, ships);
     // Serialized once per change, not once per request: every board that opens or reloads reads the same ~1 MB.
     snapshotBody = JSON.stringify(snapshot);
     if (Date.now() - lastSave > SAVE_EVERY_MS) {
       lastSave = Date.now();
-      saveState({ github, local, estimates });
+      saveState({ github, local, estimates, ships });
     }
     broadcast ??= setTimeout(() => {
       broadcast = undefined;

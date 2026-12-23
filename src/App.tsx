@@ -52,7 +52,8 @@ function Board({ snap, stream, refresh, loadError, onRefresh }: { snap: Snapshot
   const rows = useMemo(() => buildRows(snap, now), [snap, now]);
   // The board is one person's desk by default; everyone else's PRs are one choice away.
   const visible = useMemo(() => (author === "all" ? rows : rows.filter((r) => r.pr.author === VIEWER_LOGIN)), [rows, author]);
-  const split = useMemo(() => timeSplit(visible.map((r) => r.pr), now), [visible, now]);
+  const prs = useMemo(() => visible.map((r) => r.pr), [visible]);
+  const split = useMemo(() => timeSplit(prs, now), [prs, now]);
   const groups = useMemo(() => groupRows(visible, now, group, order), [visible, now, group, order]);
   const summary = useMemo(() => summarize(visible), [visible]);
   const deployMarks = useMemo(() => deploys(visible), [visible]);
@@ -179,6 +180,8 @@ function Board({ snap, stream, refresh, loadError, onRefresh }: { snap: Snapshot
         registry={snap.registry}
         split={split}
         accuracy={snap.accuracy}
+        prs={prs}
+        ships={snap.ships}
         fresh={fresh}
         group={group}
         order={order}

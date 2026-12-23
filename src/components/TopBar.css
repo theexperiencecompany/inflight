@@ -7,8 +7,35 @@
   padding: 0 12px;
 }
 
+/* The numbers scroll sideways; the controls beside them stay put. */
+.tb-scroll {
+  --fade-left: #000;
+  --fade-right: #000;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  border-radius: 12px;
+  mask-image: linear-gradient(to right, var(--fade-left), #000 28px, #000 calc(100% - 28px), var(--fade-right));
+}
+.tb-scroll.more-left {
+  --fade-left: transparent;
+}
+.tb-scroll.more-right {
+  --fade-right: transparent;
+}
+.tb-scroll:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
 /* Flat: each block is a tint of the board's surface, no outline. */
 .tb-block {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -42,11 +69,7 @@
   color: var(--text-4);
 }
 .tb-next {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  /* On a narrow display the last item fades out instead of being cut mid-word. */
-  mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+  flex: 1 0 auto;
   color: var(--ship);
 }
 .tb-next .tb-label {
@@ -83,6 +106,19 @@
 .tb-strong {
   color: var(--text);
   font-weight: 620;
+}
+
+/* Recent ship times, one bar each. */
+.tb-trend {
+  display: flex;
+  align-items: flex-end;
+  gap: 1px;
+  height: 18px;
+}
+.tb-trend > span {
+  width: 3px;
+  border-radius: 1px;
+  background: var(--queue);
 }
 
 /* Last day's PR time as one thin bar, each stage its share. */
