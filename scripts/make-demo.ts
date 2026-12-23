@@ -3,7 +3,7 @@
 // Usage: node scripts/make-demo.ts <real-snapshot.json>
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import type { ImageBuild, ImageKind, Lane, Marker, NeedsYou, Outcome, Pr, Session, Snapshot, Span, StageKind } from "../src/model.ts";
+import type { ImageBuild, ImageKind, Lane, Marker, NeedsYou, Outcome, Pr, Session, Ship, Snapshot, Span, StageKind } from "../src/model.ts";
 
 const source = process.argv[2];
 if (!source) throw new Error("usage: pnpm demo <snapshot.json>  (a real snapshot from pnpm collect)");
@@ -417,9 +417,18 @@ const live = IMAGE_SET.map(([repo, kind, label]) => {
   };
 });
 
+// Two days of queue-to-merge times, the last one a little quicker than the one before.
+const ships: Ship[] = Array.from({ length: 48 }, (_, i) => {
+  const src = merged[i % merged.length];
+  const mergedMinAgo = 30 + i * 58;
+  const took = (mergedMinAgo < 24 * 60 ? 28 : 35) + ((i * 7) % 13) + (i % 11 === 4 ? 45 : 0);
+  return { pr: src.number, title: src.title, author: "aryanranderiya", queuedAt: at(mergedMinAgo + took), mergedAt: at(mergedMinAgo) };
+}).toReversed();
+
 const demo: Snapshot = {
   ...real,
   windowStart: at(30 * 60),
+  ships: { from: at(50 * 60), to: at(0), prs: ships },
   prs,
   sessions,
   sources: { githubAt: at(0), localAt: at(0), githubError: null },

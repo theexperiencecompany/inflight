@@ -2,8 +2,9 @@ import { calibration, errorBand, samples } from "../src/lib/backtest.ts";
 import { agentOnBranch } from "../src/lib/tools.ts";
 import { type EstimateLog, track } from "./accuracy.ts";
 import { batchRun, heldBy, orderQueue, queueEntry, queueEvents } from "./gitea-mq.ts";
+import { emptyShipLog, recordShips } from "./ship-log.ts";
 import { DEPLOY_JOB, deployWindow, type MasterRun, masterRuns, outcome, shippingRun } from "./master.ts";
-import type { Lane, LocalBranch, Marker, NeedsYou, Pr, Registry, Session, Snapshot, Span, StageMedians, WorkflowJob } from "../src/model.ts";
+import type { Lane, LocalBranch, Marker, NeedsYou, Pr, Registry, Session, ShipLog, Snapshot, Span, StageMedians, WorkflowJob } from "../src/model.ts";
 import type { GhJob, GhRun, GqlPr } from "./github.ts";
 import type { LocalEvent } from "./sessions.ts";
 import { REPO } from "./repo.ts";
@@ -321,7 +322,7 @@ function onlyCurrent(local: LocalData, now: number): LocalData {
 }
 
 /** One snapshot from the two halves: GitHub's runs and PRs, and this Mac's agents and worktrees. */
-export function assemble(gh: GithubData, reported: LocalData, githubError: string | null, log: EstimateLog | null): Snapshot {
+export function assemble(gh: GithubData, reported: LocalData, githubError: string | null, log: EstimateLog | null, ships: ShipLog = emptyShipLog()): Snapshot {
   const since = new Date(gh.sinceMs).toISOString();
   const groupHeadToPr = new Map<string, number>();
   for (const r of gh.runs) {
@@ -329,6 +330,7 @@ export function assemble(gh: GithubData, reported: LocalData, githubError: strin
     if (m) groupHeadToPr.set(r.head_sha, Number(m[1]));
   }
   const now = Date.now();
+  recordShips(ships, gh.gql, gh.sinceMs, gh.fetchedAt, now);
   const local = onlyCurrent(reported, now);
   const masters = masterRuns(gh.runs, gh.jobsByRun, gh.workflow);
   const built = gh.gql.map((g) => buildPr(g, gh.runs, gh.jobsByRun, groupHeadToPr, local, masters, since));
@@ -359,6 +361,7 @@ export function assemble(gh: GithubData, reported: LocalData, githubError: strin
     sources: { githubAt: gh.fetchedAt, localAt: local.collectedAt, githubError },
     accuracy: { live: null, checks: null },
     registry: gh.registry,
+    ships,
   };
   if (log) snap.accuracy = track(log, snap, now);
   return snap;

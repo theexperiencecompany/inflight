@@ -153,6 +153,22 @@ export interface WorkflowJob {
   reusable: boolean;
 }
 
+/** A PR that shipped through the merge queue: when it first got the label, and when it merged. */
+export interface Ship {
+  pr: number;
+  title: string;
+  author: string;
+  queuedAt: string;
+  mergedAt: string;
+}
+
+export interface ShipLog {
+  /** The log holds every ship since this moment; null before the first read. */
+  from: string | null;
+  to: string | null;
+  prs: Ship[];
+}
+
 export interface Snapshot {
   generatedAt: string;
   windowStart: string;
@@ -174,6 +190,8 @@ export interface Snapshot {
   /** The board's own estimates from the last day, scored against what happened. */
   accuracy: Accuracy;
   registry: Registry;
+  /** Two days of queue-to-merge times, longer than the window so one day can be set against the other. */
+  ships: ShipLog;
 }
 
 /** How far the estimates the board showed were from what happened; positive bias means things landed later than shown. */
