@@ -43,7 +43,7 @@ The numbers scroll sideways when they do not fit (trackpad, or focus the row and
 - **Need you**: PRs only a person can move: ready but not queued, failing with nobody fixing them, or holding review threads.
 - **To ship**: the median time from a PR first getting the `merge-queue` label to its merge, over PRs merged in the last 24 hours, against the 24 before, with a bar for each recent ship. An ejection does not restart the clock; a PR merged without the label is not counted. The server keeps two days of these times (from the PRs it already reads, so no extra GitHub requests), and until it has both days it shows no comparison.
 - **Checks**: the median green merge-batch CI run over the same day. The gap between this and the time to ship is waiting, retries and fixes.
-- **Next live**, with how far off "live in" times have been (see Estimates).
+- **Next live**, always in view at the right of the numbers: when the next PR goes live and how many follow it. Hover for the ones after it, and how far off "live in" times have been (see Estimates).
 - **Ejected**: PRs the queue threw out in 24 hours, beside how many shipped. A median needs at least three samples; below that the block shows a dash and says why.
 - **Landed**, with what production runs now, image by image.
 - **Where PR time went** over the last 24 hours: ready not queued, checks, queue, red waiting on a fix, shipping.
@@ -61,7 +61,7 @@ The numbers scroll sideways when they do not fit (trackpad, or focus the row and
 - Each run's end comes from its real job graph (ci.yml's `needs`), with every job's remaining time taken from its own history: the median of what past runs that got this far still needed. A job running long gets a longer estimate instead of "any minute".
 - Queue entries merge in order, behind GitHub's build slots; then master's build and the deploy at their usual times.
 - A backtest replays every finished run at 25, 50 and 75 percent, each without its own jobs in the history, to calibrate the estimates and report their error band.
-- The server also writes down what the board shows every two minutes and scores it against what happened (the deploy, or a green finish); the "±3m" next to Next live is that live score over the last day.
+- The server also writes down what the board shows every two minutes and scores it against what happened (the deploy, or a green finish); hovering Next live shows that score over the last day.
 
 ### Views and keys
 

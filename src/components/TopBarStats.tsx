@@ -71,29 +71,14 @@ function ScoreBlock({ title, score }: { title: string; score: AccuracyScore }) {
   );
 }
 
-/** How close the board's own estimates came over the last day, scored against what actually happened. */
-export function AccuracyChip({ accuracy }: { accuracy: Accuracy }) {
-  const head = accuracy.live ?? accuracy.checks;
+/** How far off "live in" and "done in" times have been, for the Next live tooltip. */
+export function EstimateScores({ accuracy }: { accuracy: Accuracy }) {
+  if (!accuracy.live && !accuracy.checks) return <div className="tip-dim">Nothing scored yet: an estimate is scored once its PR goes live or its checks pass.</div>;
   return (
-    <Hint
-      className="tb-accuracy"
-      content={
-        <Tip
-          title="How good the estimates were, last 24 hours"
-          list={[
-            accuracy.live && <ScoreBlock key="live" title="Live in" score={accuracy.live} />,
-            accuracy.checks && <ScoreBlock key="checks" title="Checks done in" score={accuracy.checks} />,
-          ].filter(Boolean)}
-          hint={
-            head
-              ? "Every two minutes the board writes down what it shows, then checks it against the deploy or the green finish. Ejections and red runs are not counted."
-              : "Nothing scored yet: the board writes down its estimates and scores them once the PR goes live or its checks pass."
-          }
-        />
-      }
-    >
-      <span className="tb-sub num">{head ? `±${formatDuration(head.medianAbsSec * 1000)}` : "unscored"}</span>
-    </Hint>
+    <>
+      {accuracy.live && <ScoreBlock title="Live in" score={accuracy.live} />}
+      {accuracy.checks && <ScoreBlock title="Checks done in" score={accuracy.checks} />}
+    </>
   );
 }
 

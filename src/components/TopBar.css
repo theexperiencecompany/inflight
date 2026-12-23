@@ -68,17 +68,19 @@
 .tb-needs.calm {
   color: var(--text-4);
 }
+/* Beside the scrolling numbers, so it is always in view. */
 .tb-next {
-  flex: 1 0 auto;
+  gap: 6px;
+  padding: 0 8px 0 12px;
   color: var(--ship);
 }
 .tb-next .tb-label {
   color: var(--text);
-  margin-right: 4px;
 }
 .tb-next-item {
   gap: 6px;
-  color: var(--text-2);
+  padding: 0 4px;
+  color: var(--text);
 }
 .tb-at {
   color: var(--text-3);
@@ -174,10 +176,16 @@
 }
 
 /* How far off "next live" times have been, right beside them. */
-.tb-accuracy {
-  margin-right: 6px;
-  padding: 2px 8px;
-  border-radius: 8px;
-  background: var(--surface-2);
-  cursor: default;
+
+/* A narrow window drops what the hover repeats, so the time to ship stays in view. */
+@media (max-width: 1300px) {
+  .tb-needs .tb-sub {
+    display: none;
+  }
+}
+@media (max-width: 1100px) {
+  .tb-next .tb-label,
+  .tb-next .tb-at {
+    display: none;
+  }
 }
