@@ -13,6 +13,7 @@ import { buildFlow, type FlowNode, type NodeStatus } from "../lib/flow.ts";
 import { formatClock, formatDuration, ms } from "../lib/time.ts";
 import type { Pr, Snapshot, Span } from "../model.ts";
 import { Hint, PrLink, Truncate } from "./Text.tsx";
+import { RunTimes } from "./RunTimes.tsx";
 import { NodeTip } from "./Tips.tsx";
 import "./RunSheet.css";
 
@@ -116,6 +117,7 @@ const FOCUS_SETTLE_MS = 120;
 export function RunSheet({ pr, span, snap, now, onClose }: Props) {
   const flow = useMemo(() => buildFlow(span, snap.workflow, snap.jobDurations, now), [span, snap, now]);
   const [focus, setFocus] = useState<string | null>(null);
+  const [view, setView] = useState<"graph" | "time">("graph");
   const settle = useRef<number | undefined>(undefined);
   const onFocus = useMemo(
     () => (id: string | null) => {
@@ -179,11 +181,21 @@ export function RunSheet({ pr, span, snap, now, onClose }: Props) {
               {nodeDuration(hold, now) !== null && ` at ${formatDuration(nodeDuration(hold, now)!)}`}
             </span>
           )}
-          <span className="sheet-key">
-            <i className="key-critical" /> Longest chain: each job waited on the one before, so together they set how long the run took
-          </span>
+          {view === "graph" && (
+            <span className="sheet-key">
+              <i className="key-critical" /> Longest chain: each job waited on the one before, so together they set how long the run took
+            </span>
+          )}
         </div>
         <div className="sheet-actions">
+          <div className="sheet-view" role="group" aria-label="View">
+            <button type="button" aria-pressed={view === "graph"} onClick={() => setView("graph")}>
+              Graph
+            </button>
+            <button type="button" aria-pressed={view === "time"} onClick={() => setView("time")}>
+              Time
+            </button>
+          </div>
           {span.url && (
             <Button size="sm" variant="tertiary" onPress={() => window.open(span.url, "_blank", "noreferrer")}>
               Open on GitHub <ArrowUpRight01Icon size={12} />
@@ -195,6 +207,9 @@ export function RunSheet({ pr, span, snap, now, onClose }: Props) {
         </div>
       </header>
       <div className="sheet-body">
+        {view === "time" ? (
+          <RunTimes span={span} now={now} />
+        ) : (
         <div className="graph" style={{ width, height }}>
           <svg className="edges" width={width} height={height} aria-hidden="true">
             {flow.edges.map((e) => {
@@ -227,6 +242,7 @@ export function RunSheet({ pr, span, snap, now, onClose }: Props) {
             />
           ))}
         </div>
+        )}
       </div>
     </section>
   );
