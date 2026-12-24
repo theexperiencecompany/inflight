@@ -230,3 +230,21 @@
   display: inline-grid;
   flex: none;
 }
+
+@media (max-width: 700px) {
+  .row-label {
+    padding: 0 14px 0 28px;
+    column-gap: 10px;
+  }
+  /* Badges are cut off at the column's edge rather than running over the state beside them. */
+  .meta {
+    overflow: hidden;
+  }
+  .side {
+    max-width: 130px;
+  }
+  /* The run's bar needs more room than the column has; its text says the same. */
+  .runbar-track {
+    display: none;
+  }
+}

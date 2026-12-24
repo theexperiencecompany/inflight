@@ -234,3 +234,23 @@
   opacity: 0.45;
   filter: saturate(0.3);
 }
+
+@media (max-width: 700px) {
+  .board {
+    margin: 0 8px 8px;
+  }
+  /* The hours belong to the track, which a phone has no room for. */
+  .axis-row {
+    display: none;
+  }
+  /* The summary gives up its width first, then the title; the count and the fold control always fit. */
+  .section-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .section-summary {
+    flex-shrink: 100;
+  }
+}

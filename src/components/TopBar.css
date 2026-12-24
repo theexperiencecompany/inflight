@@ -189,3 +189,31 @@
     display: none;
   }
 }
+/* On a phone the numbers take one line and the controls the next; zoom and Now move a timeline that is not shown. */
+@media (max-width: 700px) {
+  .topbar {
+    flex-wrap: wrap;
+    height: auto;
+    padding: 8px;
+  }
+  .tb-scroll {
+    flex-basis: 100%;
+  }
+  .tb-next {
+    flex: 1;
+    min-width: 0;
+  }
+  .tb-timeline {
+    display: none;
+  }
+  .tb-controls {
+    flex: 1 1 100%;
+    min-width: 0;
+    margin-left: 0;
+  }
+  .tb-stamp {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}

@@ -191,3 +191,23 @@ a {
   text-decoration-color: var(--text-4);
   text-underline-offset: 3px;
 }
+
+/* ---------- Phone width ----------
+   Everything below 700px only; wider windows never read these rules. */
+
+/* A typed property, so gutterWidth() reads the calc() below back as pixels. */
+@property --gutter {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 520px;
+}
+
+@media (max-width: 700px) {
+  /* The left column fills the board, so no row is cut off; a row's timeline is in its panel. */
+  :root {
+    --gutter: calc(100vw - 16px);
+  }
+  .scroller {
+    overflow-x: hidden;
+  }
+}
