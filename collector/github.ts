@@ -244,6 +244,7 @@ export interface GhRun {
 
 export interface GhJob {
   name: string;
+  created_at?: string;
   html_url: string;
   status: string;
   conclusion: string | null;

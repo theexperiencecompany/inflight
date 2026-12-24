@@ -18,6 +18,8 @@ Click a run on the rail for its job graph, with the longest chain highlighted:
 
 ![A merge-queue run as a job graph](docs/run-graph.png)
 
+**Time**, beside **Graph**, puts the run's jobs on one clock: how long each waited for a machine (amber) and how long it ran (blue), the last to finish on top. A run that is mostly amber was short of machines, not slow.
+
 ## What it shows
 
 ### The board

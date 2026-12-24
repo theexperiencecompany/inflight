@@ -6,6 +6,8 @@ export type Tool = "conductor" | "claude-code" | "opencode" | "bb";
 
 export interface Lane {
   name: string;
+  /** When the job was ready to run; until `start` it waited for a machine. Missing on runs collected before it was kept. */
+  queued?: string;
   start: string;
   end: string | null;
   outcome: Outcome;

@@ -41,7 +41,7 @@ function lanes(jobs: GhJob[]): Lane[] {
   return jobs
     .flatMap((j) =>
       j.conclusion !== "skipped" && j.started_at
-        ? [{ name: j.name, start: j.started_at, end: j.completed_at, outcome: outcome(j.status, j.conclusion), url: j.html_url }]
+        ? [{ name: j.name, queued: j.created_at, start: j.started_at, end: j.completed_at, outcome: outcome(j.status, j.conclusion), url: j.html_url }]
         : [],
     )
     .sort((a, b) => a.start.localeCompare(b.start));
