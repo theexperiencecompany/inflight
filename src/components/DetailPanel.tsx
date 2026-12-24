@@ -2,7 +2,8 @@ import { Button } from "@heroui/react";
 import { ArrowUpRight01Icon, Cancel01Icon, Github01Icon, Layers01Icon } from "@theexperiencecompany/gaia-icons/solid-rounded";
 import type { Row } from "../lib/derive.ts";
 import { failedLanes } from "../lib/derive.ts";
-import { MEDIAN_OF, STAGE_INK } from "../lib/stage.ts";
+import { type Pace, paceOf, versusUsual } from "../lib/pace.ts";
+import { STAGE_INK } from "../lib/stage.ts";
 import { formatClock, formatDuration, formatEta, ms } from "../lib/time.ts";
 import type { Snapshot, Span } from "../model.ts";
 import { PrStateIcon, StatusIcon } from "./icons.tsx";
@@ -19,27 +20,21 @@ interface Props {
   onOpenRun: (pr: number, spanStart: string) => void;
 }
 
-function StageBar({ span, snap, now, longest }: { span: Span; snap: Snapshot; now: number; longest: number }) {
-  const key = MEDIAN_OF[span.kind];
+function StageBar({ span, pace, now, longest }: { span: Span; pace: Pace | null; now: number; longest: number }) {
   const took = (span.end ? ms(span.end) : now) - ms(span.start);
-  const usual = key ? snap.medians[key] * 1000 : null;
   const color = span.outcome === "failure" ? "var(--danger)" : STAGE_INK[span.kind];
   return (
     <span className="stage-bar">
       <span className="stage-fill" style={{ width: `${Math.max(2, (took / longest) * 100)}%`, background: color }} />
-      {usual && (
-        <Hint content={<TextTip text={`The tick is the usual time: ${formatDuration(usual)}`} />} className="stage-usual" style={{ left: `${Math.min(100, (usual / longest) * 100)}%` }} />
+      {pace && (
+        <Hint
+          content={<TextTip text={`The tick is the usual time: ${formatDuration(pace.usual)}, from the last ${pace.runs} runs like it`} />}
+          className="stage-usual"
+          style={{ left: `${Math.min(100, (pace.usual / longest) * 100)}%` }}
+        />
       )}
     </span>
   );
-}
-
-function versusUsual(span: Span, snap: Snapshot, now: number): string | null {
-  const key = MEDIAN_OF[span.kind];
-  if (!key || span.outcome === "cancelled" || span.outcome === "failure") return null;
-  const diff = (span.end ? ms(span.end) : now) - ms(span.start) - snap.medians[key] * 1000;
-  if (Math.abs(diff) < 60_000) return "as usual";
-  return diff > 0 ? `${formatDuration(diff)} slower` : `${formatDuration(-diff)} faster`;
 }
 
 export function DetailPanel({ row, snap, now, onClose, onOpenRun }: Props) {
@@ -117,6 +112,8 @@ export function DetailPanel({ row, snap, now, onClose, onOpenRun }: Props) {
           {[...path].reverse().map((s) => {
             const lanes = failedLanes(s);
             const openable = Boolean(s.lanes?.length);
+            const pace = paceOf(s, snap, now);
+            const versus = pace && versusUsual(s, pace);
             const body = (
               <>
                 <span className="path-dot" style={{ background: s.outcome === "failure" ? "var(--danger)" : STAGE_INK[s.kind] }} />
@@ -127,7 +124,7 @@ export function DetailPanel({ row, snap, now, onClose, onOpenRun }: Props) {
                       {formatClock(ms(s.start))} · {formatDuration((s.end ? ms(s.end) : now) - ms(s.start))}
                     </span>
                   </span>
-                  <StageBar span={s} snap={snap} now={now} longest={longest} />
+                  <StageBar span={s} pace={pace} now={now} longest={longest} />
                   <span className="path-sub">
                     {s.outcome === "failure" && <span className="tone-danger">failed in {lanes.slice(0, 3).join(", ") || "the run"}</span>}
                     {s.outcome === "cancelled" && <span>replaced by a newer push</span>}
@@ -137,9 +134,15 @@ export function DetailPanel({ row, snap, now, onClose, onOpenRun }: Props) {
                         behind <PrLink n={s.behindPr} />
                       </span>
                     )}
-                    {versusUsual(s, snap, now) && <span>{versusUsual(s, snap, now)}</span>}
+                    {versus && <span>{versus}</span>}
+                    {pace && (
+                      <span className="num">
+                        usually {formatDuration(pace.usual)}, fastest {formatDuration(pace.fastest)}
+                      </span>
+                    )}
                     {openable && <span className="path-open">view run graph</span>}
                   </span>
+                  {pace && pace.reasons.length > 0 && <span className="path-why">Why: {pace.reasons.join("; ")}</span>}
                 </span>
               </>
             );

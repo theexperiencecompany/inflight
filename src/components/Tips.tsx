@@ -5,6 +5,7 @@ import type { FlowNode } from "../lib/flow.ts";
 import { runProgressSections } from "./run-progress.tsx";
 import { useSnapshot } from "../lib/context.ts";
 import { STAGE_PHRASE } from "../lib/explain.ts";
+import { paceOf } from "../lib/pace.ts";
 import { MEDIAN_OF, OUTCOME_LABEL, STAGE_INK, STAGE_LABEL } from "../lib/stage.ts";
 import { formatClock, formatDuration, formatEta, ms } from "../lib/time.ts";
 import { TOOL_NAME } from "../lib/tools.ts";
@@ -90,12 +91,15 @@ function LaneRows({ lanes, now }: { lanes: Lane[]; now: number }): ReactNode[] {
 
 export function SpanTip({ span, snap, now }: { span: Span; snap: Snapshot; now: number }) {
   const end = span.end ? ms(span.end) : now;
-  const key = MEDIAN_OF[span.kind];
+  const pace = paceOf(span, snap, now);
   const facts: Array<[string, ReactNode]> = [
     ["When", `${formatClock(ms(span.start))} to ${span.end ? formatClock(end) : "now"}`],
     ["Took", formatDuration(end - ms(span.start))],
   ];
-  if (key) facts.push(["Usually", `${formatDuration(snap.medians[key] * 1000)}, slow is ${formatDuration(snap.p90[key] * 1000)}`]);
+  if (pace) {
+    facts.push(["Usually", `${formatDuration(pace.usual)}, fastest ${formatDuration(pace.fastest)} (last ${pace.runs} runs like it)`]);
+    if (pace.reasons.length) facts.push(["Why", pace.reasons.join("; ")]);
+  }
   if (span.behindPr !== undefined) facts.push(["Built on", `#${span.behindPr}'s queue entry`]);
   const failed = span.outcome === "failure";
   return (

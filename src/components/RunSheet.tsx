@@ -10,6 +10,7 @@ import {
 import { Button } from "@heroui/react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { buildFlow, type FlowNode, type NodeStatus } from "../lib/flow.ts";
+import { paceOf, versusUsual } from "../lib/pace.ts";
 import { formatClock, formatDuration, ms } from "../lib/time.ts";
 import type { Pr, Snapshot, Span } from "../model.ts";
 import { Hint, PrLink, Truncate } from "./Text.tsx";
@@ -160,6 +161,8 @@ export function RunSheet({ pr, span, snap, now, onClose }: Props) {
   };
   const wall = (span.end ? ms(span.end) : now) - ms(span.start);
   const hold = flow.holdingUp;
+  const pace = useMemo(() => paceOf(span, snap, now), [span, snap, now]);
+  const versus = pace && versusUsual(span, pace);
   return (
     <section className="sheet" aria-label="Run graph">
       <header className="sheet-head">
@@ -206,6 +209,15 @@ export function RunSheet({ pr, span, snap, now, onClose }: Props) {
           </Button>
         </div>
       </header>
+      {pace && (
+        <p className="sheet-pace num">
+          {versus && <b>{versus.charAt(0).toUpperCase() + versus.slice(1)}</b>}
+          <span>
+            Usually {formatDuration(pace.usual)}, fastest {formatDuration(pace.fastest)} in the last {pace.runs} runs like it
+          </span>
+          {pace.reasons.length > 0 && <span className="sheet-why">Why: {pace.reasons.join("; ")}</span>}
+        </p>
+      )}
       <div className="sheet-body">
         {view === "time" ? (
           <RunTimes span={span} now={now} />
