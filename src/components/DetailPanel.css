@@ -272,3 +272,10 @@ button.path-item:hover .path-open {
 .local-list .num {
   color: var(--text-3);
 }
+
+@media (max-width: 700px) {
+  .panel {
+    inset: 8px;
+    width: auto;
+  }
+}

@@ -234,3 +234,17 @@
   opacity: 0.45;
   filter: saturate(0.3);
 }
+
+@media (max-width: 700px) {
+  .board {
+    margin: 0 8px 8px;
+  }
+  /* The hours belong to the track, which a phone has no room for. */
+  .axis-row {
+    display: none;
+  }
+  .section-name {
+    flex: none;
+    white-space: nowrap;
+  }
+}

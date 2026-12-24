@@ -187,13 +187,13 @@ export function TopBar({ summary, now, wall, refresh, registry, split, accuracy,
             </Popover.Dialog>
           </Popover.Content>
         </Popover>
-        <Button size="sm" variant="tertiary" isIconOnly aria-label="Zoom out" onPress={() => onZoom(1 / 1.4)}>
+        <Button size="sm" variant="tertiary" className="tb-timeline" isIconOnly aria-label="Zoom out" onPress={() => onZoom(1 / 1.4)}>
           <MinusSignIcon size={15} />
         </Button>
-        <Button size="sm" variant="tertiary" isIconOnly aria-label="Zoom in" onPress={() => onZoom(1.4)}>
+        <Button size="sm" variant="tertiary" className="tb-timeline" isIconOnly aria-label="Zoom in" onPress={() => onZoom(1.4)}>
           <PlusSignIcon size={15} />
         </Button>
-        <Button size="sm" variant="tertiary" onPress={onNow}>
+        <Button size="sm" variant="tertiary" className="tb-timeline" onPress={onNow}>
           Now
         </Button>
         <RefreshButton refresh={refresh} wall={wall} onRefresh={onRefresh} />
