@@ -222,3 +222,20 @@
 .node.dim {
   opacity: 0.25;
 }
+.sheet-pace {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 18px;
+  margin: 0;
+  padding: 9px 22px;
+  color: var(--text-2);
+  font-size: 13px;
+  box-shadow: 0 1px 0 var(--hairline);
+}
+.sheet-pace b {
+  color: var(--text);
+  font-weight: 620;
+}
+.sheet-why {
+  color: var(--attention);
+}
