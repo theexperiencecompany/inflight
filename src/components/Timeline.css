@@ -243,8 +243,14 @@
   .axis-row {
     display: none;
   }
+  /* The summary gives up its width first, then the title; the count and the fold control always fit. */
   .section-name {
-    flex: none;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .section-summary {
+    flex-shrink: 100;
   }
 }

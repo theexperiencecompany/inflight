@@ -236,6 +236,10 @@
     padding: 0 14px 0 28px;
     column-gap: 10px;
   }
+  /* Badges are cut off at the column's edge rather than running over the state beside them. */
+  .meta {
+    overflow: hidden;
+  }
   .side {
     max-width: 130px;
   }
